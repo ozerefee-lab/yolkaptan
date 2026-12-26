@@ -1018,6 +1018,9 @@ export default function App() {
             onToggleRange={handleToggleRange}
             onToggleOnFoot={() => engineRef.current?.toggleOnFoot()}
             onOpenCharacter={() => openModal('character')}
+            onHorn={(active) => engineRef.current?.setHorn(active)}
+            onToggleLights={() => engineRef.current?.toggleHeadlights()}
+            onToggleHandbrake={() => engineRef.current?.toggleHandbrake()}
             activeDestinationId={activeJob?.destinationCityId}
             remotePlayers={remotePlayers}
             wheelRotationDeg={save.wheelSettings.steeringRotationDeg}
@@ -1025,15 +1028,7 @@ export default function App() {
           {touchEnabled && (
             <TouchControls
               onChange={(partial) => engineRef.current?.setTouchInput(partial)}
-              onHorn={(active) => engineRef.current?.setHorn(active)}
-              onToggleLights={() => engineRef.current?.toggleHeadlights()}
-              onToggleHandbrake={() => engineRef.current?.toggleHandbrake()}
-              onCycleCamera={() => engineRef.current?.cycleCamera()}
-              onToggleOnFoot={() => engineRef.current?.toggleOnFoot()}
-              headlights={hud.headlights}
-              handbrake={hud.handbrake}
               onFoot={hud.onFoot}
-              nearTruckToBoard={hud.nearTruckToBoard}
             />
           )}
         </>

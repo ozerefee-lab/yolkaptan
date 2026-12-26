@@ -81,7 +81,7 @@ export function TitleOverlay({
       />
 
       {/* Left Architectural Menu Rail */}
-      <aside className="title-rail relative z-10 pointer-events-auto w-full max-w-full min-w-0 sm:w-[360px] lg:w-[424px] h-full flex flex-col justify-between bg-[#0a0f17]/84 backdrop-blur-md border-b sm:border-b-0 sm:border-r border-white/10 px-4 py-3 sm:px-5 sm:py-3.5 overflow-y-auto overflow-x-hidden sim-scroll">
+      <aside className="title-rail relative z-10 pointer-events-auto w-full max-w-full min-w-0 sm:w-[360px] lg:w-[424px] h-full flex flex-col justify-between bg-[#0a0f17]/92 border-b sm:border-b-0 sm:border-r border-white/10 px-4 py-3 sm:px-5 sm:py-3.5 overflow-y-auto overflow-x-hidden sim-scroll">
         <div className="min-w-0">
           {/* Brand Lockup */}
           <div className="title-brand-wrap mb-2">

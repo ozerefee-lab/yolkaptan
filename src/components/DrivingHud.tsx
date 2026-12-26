@@ -13,9 +13,11 @@ import {
   Fuel,
   Image as ImageIcon,
   LayoutGrid,
+  Lightbulb,
   Map as MapIcon,
   Minus,
   Music2,
+  OctagonAlert,
   Package,
   Pause,
   Phone,
@@ -75,6 +77,9 @@ interface DrivingHudProps {
   onToggleRange?: () => void;
   onToggleOnFoot?: () => void;
   onOpenCharacter?: () => void;
+  onHorn?: (active: boolean) => void;
+  onToggleLights?: () => void;
+  onToggleHandbrake?: () => void;
   activeDestinationId?: string;
   remotePlayers?: RemotePlayerState[];
   wheelRotationDeg?: number;
@@ -128,6 +133,9 @@ export function DrivingHud({
   onToggleRange,
   onToggleOnFoot,
   onOpenCharacter,
+  onHorn,
+  onToggleLights,
+  onToggleHandbrake,
   activeDestinationId,
   remotePlayers = [],
   wheelRotationDeg = 900,
@@ -307,136 +315,211 @@ export function DrivingHud({
   const speedOver = hud.speedKmh > hud.speedLimitKmh;
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
+    <div
+      className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-start"
+      style={{
+        paddingLeft: 'max(0.65rem, env(safe-area-inset-left))',
+        paddingRight: 'max(0.65rem, env(safe-area-inset-right))',
+        paddingTop: 'max(0.65rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(0.65rem, env(safe-area-inset-bottom))',
+      }}
+    >
       {/* Top Perimeter Row */}
-      <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3">
-        {/* Top-Left: Location, Balance & Truck Name */}
-        <div
-          className="px-3 py-2 sm:px-4 sm:py-2.5 rounded-lg border border-white/10 text-xs sm:text-sm"
-          style={{ backgroundColor: 'rgba(12, 16, 23, 0.88)' }}
-        >
-          <div className="flex items-center gap-3">
-            <span className="font-mono-num text-amber-400 font-bold text-base">
-              {formatMoneyTRY(money)}
-            </span>
-            <span className="text-slate-600">·</span>
-            <span className="text-slate-200 font-medium text-xs sm:text-sm whitespace-nowrap">
-              {hud.nearestCityName}
-            </span>
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-2 flex-wrap">
-            <span>{activeTruckName}</span>
-            <span className="text-slate-600">·</span>
-            <span className="font-mono-num text-slate-200">{hud.clockLabel}</span>
-            <span className="text-slate-600">·</span>
-            <span className="text-sky-300">{WEATHER_LABELS[hud.weather]}</span>
-            {hud.wheelConnected && (
-              <>
-                <span className="text-slate-600">·</span>
-                <span className="text-emerald-400 font-medium">Direksiyon Bağlı</span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Top-Center Transient Warning or Station Action */}
-        {hud.activeJob?.inDeliveryZone ? (
-          <div className="px-4 py-2 rounded-md border font-display font-semibold text-sm tracking-wide bg-emerald-950/95 border-emerald-400/60 text-emerald-200">
-            Teslimat Alanındasınız — Yavaşlayın ve Durun
-          </div>
-        ) : hud.nearStation ? (
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onStationAction?.();
-            }}
-            className={`pointer-events-auto flex items-center gap-2 px-4 py-2 rounded-md border font-display font-semibold text-sm tracking-wide cursor-pointer transition-colors shadow-lg ${
-              hud.nearStation.kind === 'fuel'
-                ? 'bg-amber-950/95 hover:bg-amber-900 border-amber-400/70 text-amber-100'
-                : 'bg-cyan-950/95 hover:bg-cyan-900 border-cyan-400/70 text-cyan-100'
-            }`}
+      <div className="flex items-start justify-between gap-2">
+        {/* Top-Left Column: Balance Card + GPS Minimap directly below it */}
+        <div className="flex flex-col items-start gap-1.5 min-w-0">
+          <div
+            className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-lg border border-white/10 text-xs sm:text-sm"
+            style={{ backgroundColor: 'rgba(12, 16, 23, 0.88)' }}
           >
-            {hud.nearStation.kind === 'fuel' ? (
-              <Fuel className="w-4 h-4 text-amber-300 shrink-0" />
-            ) : (
-              <Droplets className="w-4 h-4 text-cyan-300 shrink-0" />
-            )}
-            <span>
-              {hud.nearStation.kind === 'fuel'
-                ? hud.nearStation.cost > 0
-                  ? `${hud.nearStation.name} · Benzin Doldur ${formatMoneyTRY(hud.nearStation.cost)} (G)`
-                  : `${hud.nearStation.name} · Depo Dolu`
-                : hud.nearStation.cost > 0
-                ? `${hud.nearStation.name} · Tırı Yıka ${formatMoneyTRY(hud.nearStation.cost)} (Y)`
-                : `${hud.nearStation.name} · Araç Temiz`}
-            </span>
-          </button>
-        ) : hud.onFoot ? (
-          <div className="pointer-events-auto flex items-center gap-1.5">
+            <div className="flex items-center gap-2 sm:gap-3">
+              <span className="font-mono-num text-amber-400 font-bold text-sm sm:text-base">
+                {formatMoneyTRY(money)}
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="text-slate-200 font-medium text-xs sm:text-sm whitespace-nowrap">
+                {hud.nearestCityName}
+              </span>
+            </div>
+            <div className="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 sm:gap-2 flex-wrap">
+              <span className="truncate max-w-[115px] sm:max-w-none">{activeTruckName}</span>
+              <span className="text-slate-600">·</span>
+              <span className="font-mono-num text-slate-200">{hud.clockLabel}</span>
+              <span className="text-slate-600">·</span>
+              <span className="text-sky-300">{WEATHER_LABELS[hud.weather]}</span>
+              {hud.wheelConnected && (
+                <>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-emerald-400 font-medium">Direksiyon Bağlı</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Top-Left GPS Minimap + Active Job Info (cleared from bottom-left steering arrows!) */}
+          <div
+            className="rounded-lg border border-white/12 overflow-hidden flex flex-col w-[152px] sm:w-[196px]"
+            style={{ backgroundColor: 'rgba(12, 16, 23, 0.88)' }}
+          >
             <button
               type="button"
               tabIndex={-1}
-              data-testid="hud-onfoot-banner"
               onClick={(e) => {
                 e.currentTarget.blur();
-                onToggleOnFoot?.();
+                onOpenMap();
               }}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-md border font-display font-semibold text-sm tracking-wide cursor-pointer transition-colors shadow-lg ${
-                hud.nearTruckToBoard
-                  ? 'bg-emerald-950/95 hover:bg-emerald-900 border-emerald-400/75 text-emerald-100'
-                  : 'bg-slate-900/92 border-white/20 text-slate-200'
-              }`}
+              title="Tam ekran Türkiye haritasını aç (M)"
+              className="relative pointer-events-auto block w-full text-left cursor-pointer group"
             >
-              <Footprints className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>
-                {hud.nearTruckToBoard
-                  ? 'Tıra Bin (E)'
-                  : 'Yürüyüş Modu'}
-              </span>
+              <canvas
+                ref={mapCanvasRef}
+                width={210}
+                height={138}
+                className="w-full h-[84px] sm:h-[96px] lg:h-[118px] block"
+              />
+              <div className="absolute top-1.5 left-1.5 flex items-center gap-1 text-[9px] sm:text-[10px] font-medium text-slate-300 bg-black/70 group-hover:bg-amber-500 group-hover:text-[#0d1014] px-1.5 py-0.5 rounded transition-colors">
+                <Compass className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                <span>GPS · M</span>
+              </div>
+              <div className="absolute bottom-1.5 right-1.5 w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-white text-slate-900 border-2 border-red-600 flex items-center justify-center font-mono-num text-[10px] sm:text-[11px] font-bold">
+                {hud.speedLimitKmh}
+              </div>
             </button>
-            {onOpenCharacter && (
+
+            <div className="px-2 py-1 sm:px-2.5 sm:py-1.5 border-t border-white/10 text-[10px] sm:text-xs">
+              {hud.activeJob ? (
+                <div>
+                  <div className="flex items-center justify-between text-emerald-400 font-semibold">
+                    <span className="truncate">{hud.activeJob.destinationName}</span>
+                    <span className="font-mono-num shrink-0 ml-1">{hud.activeJob.distanceRemainingM}m</span>
+                  </div>
+                  <div className="text-[9px] sm:text-[10px] text-slate-400 truncate mt-0.5">
+                    {hud.activeJob.cargoName} · {formatMoneyTRY(hud.activeJob.reward)}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between text-slate-400">
+                  <span className="truncate">Serbest Sürüş</span>
+                  <button
+                    type="button"
+                    onClick={onOpenJobs}
+                    className="pointer-events-auto text-amber-400 hover:text-amber-300 font-semibold cursor-pointer shrink-0 ml-1"
+                  >
+                    Yük Al
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Top-Right Cluster: Quick utility buttons + Phone / Menu / Pause + Digital Instrument Cluster */}
+        <div ref={menuContainerRef} className="relative flex flex-col items-end pointer-events-none">
+          <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1 sm:gap-1.5">
+            {/* Utility Strip (Horn / Lights / Handbrake / Camera / On-Foot) */}
+            {onHorn && (
               <button
                 type="button"
                 tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onOpenCharacter();
+                aria-label="Korna"
+                title="Korna (H)"
+                className="h-9 w-9 sm:h-10 sm:w-10 rounded-lg border border-white/15 text-amber-300 flex items-center justify-center active:bg-amber-500 active:text-slate-950 cursor-pointer shadow-md"
+                style={{ backgroundColor: 'rgba(14, 19, 27, 0.90)' }}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  onHorn(true);
                 }}
-                aria-label="Şoför Özelleştirme"
-                className="flex items-center gap-1.5 px-3 py-2 rounded-md border border-amber-400/55 bg-[#0e141e]/95 hover:bg-amber-950/90 text-amber-200 font-display font-semibold text-xs cursor-pointer shadow-lg"
+                onPointerUp={(e) => {
+                  e.preventDefault();
+                  onHorn(false);
+                }}
+                onPointerCancel={() => onHorn(false)}
+                onLostPointerCapture={() => onHorn(false)}
+                onContextMenu={(e) => e.preventDefault()}
               >
-                <User className="w-3.5 h-3.5 text-amber-300" />
-                <span>Karakter</span>
+                <Volume2 className="w-4 h-4" />
               </button>
             )}
-          </div>
-        ) : hud.speedKmh === 0 && onToggleOnFoot ? (
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="hud-exit-truck-pill"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleOnFoot();
-            }}
-            className="pointer-events-auto flex items-center gap-2 px-3.5 py-1.5 rounded-md border border-amber-400/50 bg-[#0e141e]/90 hover:bg-amber-950/90 text-amber-200 font-display font-semibold text-xs tracking-wide cursor-pointer transition-colors shadow-md"
-          >
-            <Footprints className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span>Tırdan İn ve Gez (E)</span>
-          </button>
-        ) : (hud.jackknifeWarning || hud.offRoadWarning) ? (
-          <div className="px-4 py-2 rounded-md border font-display font-semibold text-sm tracking-wide bg-amber-950/95 border-amber-400/60 text-amber-200">
-            {hud.jackknifeWarning
-              ? 'Dorse Açısı Riskli — Direksiyonu Düzeltin'
-              : 'Asfalt Dışı — Hızınız Düşüyor'}
-          </div>
-        ) : null}
+            {onToggleLights && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Farlar"
+                title="Farlar (L)"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleLights();
+                }}
+                className={`h-9 w-9 sm:h-10 sm:w-10 rounded-lg border flex items-center justify-center cursor-pointer shadow-md ${
+                  hud.headlights
+                    ? 'border-amber-400/80 text-amber-300'
+                    : 'border-white/15 text-slate-400'
+                }`}
+                style={{ backgroundColor: 'rgba(14, 19, 27, 0.90)' }}
+              >
+                <Lightbulb className="w-4 h-4" />
+              </button>
+            )}
+            {onToggleHandbrake && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="El Freni"
+                title="El Freni (Space)"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleHandbrake();
+                }}
+                className={`h-9 w-9 sm:h-10 sm:w-10 rounded-lg border flex items-center justify-center cursor-pointer shadow-md ${
+                  hud.handbrake
+                    ? 'border-red-400/85 text-red-400'
+                    : 'border-white/15 text-slate-300'
+                }`}
+                style={{ backgroundColor: 'rgba(14, 19, 27, 0.90)' }}
+              >
+                <OctagonAlert className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Kamera"
+              title="Kamera (C)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onCycleCamera();
+              }}
+              className="h-9 w-9 sm:h-10 sm:w-10 rounded-lg border border-white/15 text-slate-200 flex items-center justify-center cursor-pointer shadow-md"
+              style={{ backgroundColor: 'rgba(14, 19, 27, 0.90)' }}
+            >
+              <Camera className="w-4 h-4" />
+            </button>
+            {onToggleOnFoot && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={hud.onFoot ? 'Tıra Bin' : 'Tırdan İn'}
+                title={hud.onFoot ? 'Tıra Bin (E)' : 'Tırdan İn ve Gez (E)'}
+                data-testid={hud.onFoot ? 'hud-onfoot-banner' : 'hud-exit-truck-pill'}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleOnFoot();
+                }}
+                className={`h-9 px-2.5 sm:h-10 sm:px-3 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer shadow-md ${
+                  hud.onFoot
+                    ? hud.nearTruckToBoard
+                      ? 'border-emerald-400/80 text-emerald-300'
+                      : 'border-white/15 text-slate-300'
+                    : 'border-amber-400/70 text-amber-300'
+                }`}
+                style={{ backgroundColor: 'rgba(14, 19, 27, 0.90)' }}
+              >
+                <Footprints className="w-4 h-4 shrink-0" />
+                <span>{hud.onFoot ? 'BİN' : 'İN'}</span>
+              </button>
+            )}
 
-        {/* Top-Right: Ultra-clean compact corner cluster + collapsible side drawer */}
-        <div ref={menuContainerRef} className="relative flex flex-col items-end pointer-events-auto">
-          <div className="flex items-center gap-1.5">
             {onOpenPhone && (
               <button
                 type="button"
@@ -447,10 +530,10 @@ export function DrivingHud({
                   setMenuOpen(false);
                   onOpenPhone();
                 }}
-                className={`relative flex items-center justify-center h-9 w-9 sm:h-10 sm:w-10 rounded-lg border cursor-pointer transition-colors shadow-md backdrop-blur-sm ${
+                className={`relative flex items-center justify-center h-9 w-9 sm:h-10 sm:w-10 rounded-lg border cursor-pointer transition-colors shadow-md ${
                   hasIncomingCall
-                    ? 'bg-emerald-950/95 border-emerald-400 text-emerald-200 animate-pulse'
-                    : 'bg-[#0e131b]/88 hover:bg-[#1a2230] border-white/14 text-slate-100'
+                    ? 'bg-emerald-950 border-emerald-400 text-emerald-200 animate-pulse'
+                    : 'bg-[#0e131b]/92 hover:bg-[#1a2230] border-white/15 text-slate-100'
                 }`}
                 aria-label="YolTelefon (T)"
                 title="YolTelefon — Selfie, YolGram & Arama (T)"
@@ -473,10 +556,10 @@ export function DrivingHud({
                 e.currentTarget.blur();
                 setMenuOpen((prev) => !prev);
               }}
-              className={`relative flex items-center justify-center gap-1.5 h-9 px-2.5 sm:h-10 sm:px-3 rounded-lg border text-xs font-semibold cursor-pointer transition-colors shadow-md backdrop-blur-sm ${
+              className={`relative flex items-center justify-center gap-1.5 h-9 px-2.5 sm:h-10 sm:px-3 rounded-lg border text-xs font-semibold cursor-pointer transition-colors shadow-md ${
                 menuOpen
                   ? 'bg-amber-500 border-amber-300 text-[#0d1014]'
-                  : 'bg-[#0e131b]/88 hover:bg-[#1a2230] border-white/14 text-slate-100'
+                  : 'bg-[#0e131b]/92 hover:bg-[#1a2230] border-white/15 text-slate-100'
               }`}
             >
               {menuOpen ? (
@@ -498,7 +581,7 @@ export function DrivingHud({
                 setMenuOpen(false);
                 onPause();
               }}
-              className="flex items-center justify-center h-9 w-9 sm:h-10 sm:w-10 rounded-lg bg-[#0e131b]/88 hover:bg-[#1a2230] border border-white/14 text-slate-100 cursor-pointer transition-colors shadow-md backdrop-blur-sm"
+              className="flex items-center justify-center h-9 w-9 sm:h-10 sm:w-10 rounded-lg bg-[#0e131b]/92 hover:bg-[#1a2230] border border-white/15 text-slate-100 cursor-pointer transition-colors shadow-md"
               aria-label="Duraklat"
               title="Duraklat (P / Esc)"
             >
@@ -507,10 +590,10 @@ export function DrivingHud({
           </div>
 
           {/* Collapsible Feature Drawer */}
-          {menuOpen && (
+          {menuOpen ? (
             <div
               data-testid="hud-menu-drawer"
-              className="mt-2 w-[248px] sm:w-[272px] p-2.5 rounded-xl border border-white/14 bg-[#0d131d]/95 backdrop-blur-md shadow-2xl grid grid-cols-2 gap-1.5"
+              className="pointer-events-auto mt-1.5 w-[248px] sm:w-[272px] p-2.5 rounded-xl border border-white/14 bg-[#0d131d]/96 shadow-2xl grid grid-cols-2 gap-1.5"
             >
               <button
                 type="button"
@@ -687,310 +770,310 @@ export function DrivingHud({
                 )}
               </button>
             </div>
-          )}
-        </div>
-      </div>
-
-      {/* Bottom Perimeter Row */}
-      <div className="flex items-end justify-between gap-3">
-        {/* Bottom-Left: GPS Minimap + Active Job Info */}
-        <div
-          className="rounded-lg border border-white/12 overflow-hidden flex flex-col w-[188px] sm:w-[210px]"
-          style={{ backgroundColor: 'rgba(12, 16, 23, 0.90)' }}
-        >
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onOpenMap();
-            }}
-            title="Tam ekran Türkiye haritasını aç (M)"
-            className="relative pointer-events-auto block w-full text-left cursor-pointer group"
-          >
-            <canvas
-              ref={mapCanvasRef}
-              width={210}
-              height={138}
-              className="w-full h-[120px] sm:h-[138px] block"
-            />
-            <div className="absolute top-2 left-2 flex items-center gap-1 text-[10px] font-medium text-slate-300 bg-black/65 group-hover:bg-amber-500 group-hover:text-[#0d1014] px-1.5 py-0.5 rounded transition-colors">
-              <Compass className="w-3 h-3" />
-              <span>GPS · M</span>
-            </div>
-            <div className="absolute bottom-2 right-2 w-7 h-7 rounded-full bg-white text-slate-900 border-2 border-red-600 flex items-center justify-center font-mono-num text-[11px] font-bold">
-              {hud.speedLimitKmh}
-            </div>
-          </button>
-
-          <div className="px-3 py-2 border-t border-white/10 text-xs">
-            {hud.activeJob ? (
-              <div>
-                <div className="flex items-center justify-between text-emerald-400 font-semibold">
-                  <span className="truncate">{hud.activeJob.destinationName}</span>
-                  <span className="font-mono-num shrink-0 ml-2">{hud.activeJob.distanceRemainingM}m</span>
-                </div>
-                <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                  {hud.activeJob.cargoName} · {formatMoneyTRY(hud.activeJob.reward)}
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Serbest Sürüş</span>
-                <button
-                  type="button"
-                  onClick={onOpenJobs}
-                  className="pointer-events-auto text-amber-400 hover:text-amber-300 font-semibold cursor-pointer"
-                >
-                  Yük Al
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Bottom-Right: Digital Truck Instrument Cluster */}
-        <div
-          className="rounded-lg border border-white/12 px-4 py-3 w-[250px] sm:w-[278px]"
-          style={{ backgroundColor: 'rgba(12, 16, 23, 0.90)' }}
-        >
-          {/* Indicator lamps & quick switches row */}
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex items-center gap-1.5">
-              <ChevronLeft
-                className={`w-4 h-4 ${
-                  (hud.leftSignal || hud.hazards) && blinkVisible ? 'text-emerald-400' : 'text-slate-700'
-                }`}
-              />
-              <Sun className={`w-3.5 h-3.5 ${hud.headlights ? 'text-amber-300' : 'text-slate-700'}`} />
-              <span
-                className={`text-[10px] font-bold px-0.5 rounded ${
-                  hud.handbrake ? 'text-rose-400' : 'text-slate-700'
-                }`}
-              >
-                P
-              </span>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleWipers?.();
-                }}
-                title="Silecekler (V)"
-                className={`pointer-events-auto flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-mono-num cursor-pointer transition-colors ${
-                  hud.wipersOn ? 'bg-cyan-500/25 text-cyan-300' : 'text-slate-600 hover:text-slate-300'
-                }`}
-              >
-                <CloudRain className="w-3 h-3" />
-                <span>V</span>
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleBeacons?.();
-                }}
-                title="Tepe Lambası (O)"
-                className={`pointer-events-auto flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-mono-num cursor-pointer transition-colors ${
-                  hud.beaconsOn ? 'bg-amber-500/25 text-amber-300' : 'text-slate-600 hover:text-slate-300'
-                }`}
-              >
-                <Siren className="w-3 h-3" />
-                <span>O</span>
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleRetarder?.();
-                }}
-                title="Motor Freni / Retarder (B)"
-                className={`pointer-events-auto px-1 py-0.5 rounded text-[9px] font-mono-num font-bold cursor-pointer transition-colors ${
-                  hud.retarderOn ? 'bg-rose-500/25 text-rose-300' : 'text-slate-600 hover:text-slate-300'
-                }`}
-              >
-                RET
-              </button>
-              {hud.cruiseControl && (
-                <span className="text-[10px] font-mono-num font-bold text-cyan-400">
-                  CC {hud.cruiseTargetKmh}
-                </span>
-              )}
-              <ChevronRight
-                className={`w-4 h-4 ${
-                  (hud.rightSignal || hud.hazards) && blinkVisible ? 'text-emerald-400' : 'text-slate-700'
-                }`}
-              />
-            </div>
-            <span className="text-[10px] tracking-wide text-slate-400">
-              {hud.activeSource === 'wheel' ? 'Direksiyon' : touchEnabled ? 'Dokunmatik' : 'Klavye'}
-            </span>
-          </div>
-
-          {/* Speed & Gear hero readout */}
-          <div className="flex items-baseline justify-between">
-            <div className="flex items-baseline gap-1.5">
-              <span
-                data-testid="hud-speed"
-                className={`font-display font-bold text-5xl leading-none tabular-nums ${
-                  speedOver ? 'text-rose-400' : 'text-slate-50'
-                }`}
-              >
-                {hud.speedKmh}
-              </span>
-              <span className="text-xs text-slate-400 font-medium">km/s</span>
-            </div>
-
-            <div className="flex flex-col items-end gap-1">
-              <div className="flex items-center gap-1.5">
-                {onShiftDown && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-testid="hud-shift-down"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onShiftDown();
-                    }}
-                    title="Vites Düşür (Ctrl / [)"
-                    aria-label="Vites Düşür"
-                    className="pointer-events-auto w-6 h-6 rounded bg-white/10 hover:bg-amber-500/30 border border-white/15 flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                )}
-                <div className="font-mono-num text-2xl font-bold text-amber-400 leading-none min-w-[38px] text-center" data-testid="hud-gear">
-                  {hud.gearLabel}
-                </div>
-                {onShiftUp && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-testid="hud-shift-up"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onShiftUp();
-                    }}
-                    title="Vites Yükselt (Shift / ])"
-                    aria-label="Vites Yükselt"
-                    className="pointer-events-auto w-6 h-6 rounded bg-white/10 hover:bg-amber-500/30 border border-white/15 flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="hud-trans-mode"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onToggleTransmission?.();
-                  }}
-                  title="Şanzıman Modu Değiştir (OTO / SEQ / H-Vites)"
-                  className="pointer-events-auto px-1.5 py-0.5 rounded text-[9px] font-mono-num font-bold border border-white/15 bg-white/5 hover:bg-amber-500/20 text-amber-300 cursor-pointer transition-colors"
-                >
-                  {hud.transmission === 'h-shifter'
-                    ? 'H'
-                    : hud.transmission === 'sequential'
-                    ? 'SEQ'
-                    : 'OTO'}
-                </button>
-                {hud.transmission && hud.transmission !== 'automatic' && onToggleRange && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onToggleRange();
-                    }}
-                    title="Alt/Üst Vites Grubu Değiştir (X)"
-                    className={`pointer-events-auto px-1.5 py-0.5 rounded text-[9px] font-mono-num font-bold border cursor-pointer transition-colors ${
-                      hud.rangeHigh
-                        ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
-                        : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+          ) : (
+            /* Digital Truck Instrument Cluster (top-right directly under controls, leaving bottom clean for pedals) */
+            <div
+              className="mt-1.5 rounded-lg border border-white/12 px-2.5 py-1.5 sm:px-3 sm:py-2 w-[212px] sm:w-[244px]"
+              style={{ backgroundColor: 'rgba(12, 16, 23, 0.88)' }}
+            >
+              {/* Indicator lamps & quick switches row */}
+              <div className="flex items-center justify-between mb-1 sm:mb-1.5">
+                <div className="flex items-center gap-1">
+                  <ChevronLeft
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
+                      (hud.leftSignal || hud.hazards) && blinkVisible ? 'text-emerald-400' : 'text-slate-700'
+                    }`}
+                  />
+                  <Sun className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${hud.headlights ? 'text-amber-300' : 'text-slate-700'}`} />
+                  <span
+                    className={`text-[10px] font-bold px-0.5 rounded ${
+                      hud.handbrake ? 'text-rose-400' : 'text-slate-700'
                     }`}
                   >
-                    {hud.rangeHigh ? '7-12' : '1-6'}
+                    P
+                  </span>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onToggleWipers?.();
+                    }}
+                    title="Silecekler (V)"
+                    className={`pointer-events-auto flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-mono-num cursor-pointer transition-colors ${
+                      hud.wipersOn ? 'bg-cyan-500/25 text-cyan-300' : 'text-slate-600 hover:text-slate-300'
+                    }`}
+                  >
+                    <CloudRain className="w-3 h-3" />
+                    <span>V</span>
                   </button>
-                )}
-                <span className="text-[10px] text-slate-400 font-mono-num">
-                  {hud.rpm} d/d
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onToggleBeacons?.();
+                    }}
+                    title="Tepe Lambası (O)"
+                    className={`pointer-events-auto flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-mono-num cursor-pointer transition-colors ${
+                      hud.beaconsOn ? 'bg-amber-500/25 text-amber-300' : 'text-slate-600 hover:text-slate-300'
+                    }`}
+                  >
+                    <Siren className="w-3 h-3" />
+                    <span>O</span>
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onToggleRetarder?.();
+                    }}
+                    title="Motor Freni / Retarder (B)"
+                    className={`pointer-events-auto px-1 py-0.5 rounded text-[9px] font-mono-num font-bold cursor-pointer transition-colors ${
+                      hud.retarderOn ? 'bg-rose-500/25 text-rose-300' : 'text-slate-600 hover:text-slate-300'
+                    }`}
+                  >
+                    RET
+                  </button>
+                  {hud.cruiseControl && (
+                    <span className="text-[10px] font-mono-num font-bold text-cyan-400">
+                      CC {hud.cruiseTargetKmh}
+                    </span>
+                  )}
+                  <ChevronRight
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
+                      (hud.rightSignal || hud.hazards) && blinkVisible ? 'text-emerald-400' : 'text-slate-700'
+                    }`}
+                  />
+                </div>
+                <span className="text-[9px] sm:text-[10px] tracking-wide text-slate-400">
+                  {hud.activeSource === 'wheel' ? 'Direksiyon' : touchEnabled ? 'Dokunmatik' : 'Klavye'}
                 </span>
               </div>
-            </div>
-          </div>
 
-          {/* RPM Bar */}
-          <div className="mt-2.5 h-2 rounded-full bg-white/10 overflow-hidden">
-            <div
-              className={`h-full transition-[width] duration-75 ${
-                rpmPct > 84 ? 'bg-rose-500' : rpmPct > 65 ? 'bg-amber-400' : 'bg-emerald-400'
+              {/* Speed & Gear hero readout */}
+              <div className="flex items-baseline justify-between">
+                <div className="flex items-baseline gap-1">
+                  <span
+                    data-testid="hud-speed"
+                    className={`font-display font-bold text-3xl sm:text-4xl leading-none tabular-nums ${
+                      speedOver ? 'text-rose-400' : 'text-slate-50'
+                    }`}
+                  >
+                    {hud.speedKmh}
+                  </span>
+                  <span className="text-[11px] sm:text-xs text-slate-400 font-medium">km/s</span>
+                </div>
+
+                <div className="flex flex-col items-end gap-0.5 sm:gap-1">
+                  <div className="flex items-center gap-1">
+                    {onShiftDown && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-testid="hud-shift-down"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onShiftDown();
+                        }}
+                        title="Vites Düşür (Ctrl / [)"
+                        aria-label="Vites Düşür"
+                        className="pointer-events-auto w-6 h-6 rounded bg-white/10 hover:bg-amber-500/30 border border-white/15 flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                    )}
+                    <div
+                      className="font-mono-num text-xl sm:text-2xl font-bold text-amber-400 leading-none min-w-[32px] sm:min-w-[36px] text-center"
+                      data-testid="hud-gear"
+                    >
+                      {hud.gearLabel}
+                    </div>
+                    {onShiftUp && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        data-testid="hud-shift-up"
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onShiftUp();
+                        }}
+                        title="Vites Yükselt (Shift / ])"
+                        aria-label="Vites Yükselt"
+                        className="pointer-events-auto w-6 h-6 rounded bg-white/10 hover:bg-amber-500/30 border border-white/15 flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="hud-trans-mode"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onToggleTransmission?.();
+                      }}
+                      title="Şanzıman Modu Değiştir (OTO / SEQ / H-Vites)"
+                      className="pointer-events-auto px-1.5 py-0.5 rounded text-[9px] font-mono-num font-bold border border-white/15 bg-white/5 hover:bg-amber-500/20 text-amber-300 cursor-pointer transition-colors"
+                    >
+                      {hud.transmission === 'h-shifter'
+                        ? 'H'
+                        : hud.transmission === 'sequential'
+                        ? 'SEQ'
+                        : 'OTO'}
+                    </button>
+                    {hud.transmission && hud.transmission !== 'automatic' && onToggleRange && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onToggleRange();
+                        }}
+                        title="Alt/Üst Vites Grubu Değiştir (X)"
+                        className={`pointer-events-auto px-1.5 py-0.5 rounded text-[9px] font-mono-num font-bold border cursor-pointer transition-colors ${
+                          hud.rangeHigh
+                            ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
+                            : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {hud.rangeHigh ? '7-12' : '1-6'}
+                      </button>
+                    )}
+                    <span className="text-[9px] sm:text-[10px] text-slate-400 font-mono-num">
+                      {hud.rpm} d/d
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* RPM Bar */}
+              <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className={`h-full transition-[width] duration-75 ${
+                    rpmPct > 84 ? 'bg-rose-500' : rpmPct > 65 ? 'bg-amber-400' : 'bg-emerald-400'
+                  }`}
+                  style={{ width: `${rpmPct}%` }}
+                />
+              </div>
+
+              {/* Fuel, Dirt, Damage & Steering mini readouts */}
+              <div className="mt-1.5 grid grid-cols-4 gap-1.5 sm:gap-2 text-[9px] sm:text-[10px]">
+                <div>
+                  <div className="flex justify-between gap-0.5 text-slate-400 mb-0.5">
+                    <span className="truncate">Yakıt</span>
+                    <span className="font-mono-num text-slate-200 shrink-0">{hud.fuelPercent}%</span>
+                  </div>
+                  <div className="h-1 bg-white/10 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full ${hud.fuelPercent < 20 ? 'bg-rose-500' : 'bg-amber-400'}`}
+                      style={{ width: `${hud.fuelPercent}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between gap-0.5 text-slate-400 mb-0.5">
+                    <span className="truncate">Kir</span>
+                    <span className="font-mono-num text-slate-200 shrink-0">{hud.dirtPercent}%</span>
+                  </div>
+                  <div className="h-1 bg-white/10 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full ${hud.dirtPercent > 60 ? 'bg-orange-400' : hud.dirtPercent > 25 ? 'bg-yellow-600' : 'bg-cyan-400'}`}
+                      style={{ width: `${hud.dirtPercent}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between gap-0.5 text-slate-400 mb-0.5">
+                    <span className="truncate">Hasar</span>
+                    <span className="font-mono-num text-slate-200 shrink-0">{hud.damagePercent}%</span>
+                  </div>
+                  <div className="h-1 bg-white/10 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full ${hud.damagePercent > 35 ? 'bg-rose-500' : 'bg-slate-300'}`}
+                      style={{ width: `${hud.damagePercent}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between gap-0.5 text-slate-400 mb-0.5">
+                    <span className="truncate">Açı</span>
+                    <span className="font-mono-num text-slate-200 shrink-0">
+                      {Math.round(hud.steerAngle * Math.min(62, wheelRotationDeg * 0.175))}°
+                    </span>
+                  </div>
+                  <div className="h-1 bg-white/10 rounded-full relative overflow-hidden">
+                    <div
+                      className="absolute top-0 bottom-0 w-2 bg-amber-400 rounded-full -translate-x-1/2"
+                      style={{ left: `${50 + hud.steerAngle * 45}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Transient Station / Delivery / Warning / Character action banner directly below dashboard/drawer */}
+          {hud.activeJob?.inDeliveryZone ? (
+            <div className="mt-1.5 px-3 py-1.5 rounded-md border font-display font-semibold text-xs sm:text-sm tracking-wide bg-emerald-950/95 border-emerald-400/60 text-emerald-200">
+              Teslimat Alanındasınız — Yavaşlayın ve Durun
+            </div>
+          ) : hud.nearStation ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onStationAction?.();
+              }}
+              className={`pointer-events-auto mt-1.5 flex items-center gap-2 px-3 py-1.5 rounded-md border font-display font-semibold text-xs tracking-wide cursor-pointer transition-colors shadow-lg ${
+                hud.nearStation.kind === 'fuel'
+                  ? 'bg-amber-950/95 hover:bg-amber-900 border-amber-400/70 text-amber-100'
+                  : 'bg-cyan-950/95 hover:bg-cyan-900 border-cyan-400/70 text-cyan-100'
               }`}
-              style={{ width: `${rpmPct}%` }}
-            />
-          </div>
-
-          {/* Fuel, Dirt, Damage & Steering mini readouts */}
-          <div className="mt-2.5 grid grid-cols-4 gap-2 text-[9px] sm:text-[10px]">
-            <div>
-              <div className="flex justify-between gap-1 text-slate-400 mb-0.5">
-                <span className="truncate">Yakıt</span>
-                <span className="font-mono-num text-slate-200 shrink-0">{hud.fuelPercent}%</span>
-              </div>
-              <div className="h-1 bg-white/10 rounded-full overflow-hidden">
-                <div
-                  className={`h-full ${hud.fuelPercent < 20 ? 'bg-rose-500' : 'bg-amber-400'}`}
-                  style={{ width: `${hud.fuelPercent}%` }}
-                />
-              </div>
+            >
+              {hud.nearStation.kind === 'fuel' ? (
+                <Fuel className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              ) : (
+                <Droplets className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+              )}
+              <span>
+                {hud.nearStation.kind === 'fuel'
+                  ? hud.nearStation.cost > 0
+                    ? `${hud.nearStation.name} · Benzin ${formatMoneyTRY(hud.nearStation.cost)} (G)`
+                    : `${hud.nearStation.name} · Depo Dolu`
+                  : hud.nearStation.cost > 0
+                  ? `${hud.nearStation.name} · Yıka ${formatMoneyTRY(hud.nearStation.cost)} (Y)`
+                  : `${hud.nearStation.name} · Araç Temiz`}
+              </span>
+            </button>
+          ) : hud.onFoot && onOpenCharacter ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenCharacter();
+              }}
+              aria-label="Şoför Özelleştirme"
+              className="pointer-events-auto mt-1.5 flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-amber-400/55 bg-[#0e141e]/95 hover:bg-amber-950/90 text-amber-200 font-display font-semibold text-xs cursor-pointer shadow-lg"
+            >
+              <User className="w-3.5 h-3.5 text-amber-300" />
+              <span>Karakter</span>
+            </button>
+          ) : hud.jackknifeWarning || hud.offRoadWarning ? (
+            <div className="mt-1.5 px-3 py-1.5 rounded-md border font-display font-semibold text-xs tracking-wide bg-amber-950/95 border-amber-400/60 text-amber-200">
+              {hud.jackknifeWarning
+                ? 'Dorse Açısı Riskli — Direksiyonu Düzeltin'
+                : 'Asfalt Dışı — Hızınız Düşüyor'}
             </div>
-
-            <div>
-              <div className="flex justify-between gap-1 text-slate-400 mb-0.5">
-                <span className="truncate">Kir</span>
-                <span className="font-mono-num text-slate-200 shrink-0">{hud.dirtPercent}%</span>
-              </div>
-              <div className="h-1 bg-white/10 rounded-full overflow-hidden">
-                <div
-                  className={`h-full ${hud.dirtPercent > 60 ? 'bg-orange-400' : hud.dirtPercent > 25 ? 'bg-yellow-600' : 'bg-cyan-400'}`}
-                  style={{ width: `${hud.dirtPercent}%` }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <div className="flex justify-between gap-1 text-slate-400 mb-0.5">
-                <span className="truncate">Hasar</span>
-                <span className="font-mono-num text-slate-200 shrink-0">{hud.damagePercent}%</span>
-              </div>
-              <div className="h-1 bg-white/10 rounded-full overflow-hidden">
-                <div
-                  className={`h-full ${hud.damagePercent > 35 ? 'bg-rose-500' : 'bg-slate-300'}`}
-                  style={{ width: `${hud.damagePercent}%` }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <div className="flex justify-between gap-1 text-slate-400 mb-0.5">
-                <span className="truncate">Açı</span>
-                <span className="font-mono-num text-slate-200 shrink-0">
-                  {Math.round(hud.steerAngle * Math.min(62, wheelRotationDeg * 0.175))}°
-                </span>
-              </div>
-              <div className="h-1 bg-white/10 rounded-full relative overflow-hidden">
-                <div
-                  className="absolute top-0 bottom-0 w-2 bg-amber-400 rounded-full -translate-x-1/2"
-                  style={{ left: `${50 + hud.steerAngle * 45}%` }}
-                />
-              </div>
-            </div>
-          </div>
+          ) : null}
         </div>
       </div>
     </div>
