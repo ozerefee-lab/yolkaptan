@@ -70,7 +70,7 @@ export function TitleOverlay({
   onChangeUpscaleMode,
 }: TitleOverlayProps) {
   return (
-    <div className="fixed inset-0 z-20 flex flex-col sm:flex-row pointer-events-none">
+    <div className="title-overlay-root fixed inset-0 z-20 flex flex-col sm:flex-row pointer-events-none overflow-hidden">
       {/* Subtle scrim so the open highway stays vivid on the right */}
       <div
         className="absolute inset-0 pointer-events-none"
@@ -81,13 +81,13 @@ export function TitleOverlay({
       />
 
       {/* Left Architectural Menu Rail */}
-      <aside className="relative z-10 pointer-events-auto w-full sm:w-[392px] lg:w-[424px] h-full flex flex-col justify-between bg-[#0a0f17]/84 backdrop-blur-md border-b sm:border-b-0 sm:border-r border-white/10 px-5 py-3 sm:px-6 sm:py-3.5 overflow-y-auto sim-scroll">
-        <div>
+      <aside className="title-rail relative z-10 pointer-events-auto w-full max-w-full min-w-0 sm:w-[360px] lg:w-[424px] h-full flex flex-col justify-between bg-[#0a0f17]/84 backdrop-blur-md border-b sm:border-b-0 sm:border-r border-white/10 px-4 py-3 sm:px-5 sm:py-3.5 overflow-y-auto overflow-x-hidden sim-scroll">
+        <div className="min-w-0">
           {/* Brand Lockup */}
-          <div className="mb-2">
+          <div className="title-brand-wrap mb-2">
             <svg
               viewBox="0 0 380 86"
-              className="w-[218px] sm:w-[238px] h-auto"
+              className="title-brand-svg w-[204px] max-w-full sm:w-[232px] h-auto"
               role="img"
               aria-label="YOLKAPTAN"
             >
@@ -143,11 +143,11 @@ export function TitleOverlay({
           </div>
 
           {/* Active Truck & Career Summary (Zero-pill clean inline typography) */}
-          <div className="pb-2 mb-2 border-b border-white/10">
+          <div className="title-summary pb-2 mb-2 border-b border-white/10 min-w-0">
             <div className="text-sm font-semibold text-slate-100 truncate">
               {activeTruckName}
             </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-400">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
               <span className="font-mono-num text-amber-400 font-semibold text-sm">
                 {formatMoneyTRY(money)}
               </span>
@@ -162,137 +162,159 @@ export function TitleOverlay({
           <button
             type="button"
             data-start="true"
-            onClick={onStart}
-            className="w-full min-h-[42px] px-5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-[#0b0f14] font-display font-bold text-base tracking-wide flex items-center justify-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap shadow-lg"
+            onClick={() => {
+              const isTouchOrMobile =
+                window.matchMedia('(pointer: coarse)').matches || window.innerHeight <= 560;
+              if (isTouchOrMobile && !document.fullscreenElement) {
+                const el = document.documentElement as HTMLElement & {
+                  requestFullscreen?: (opts?: FullscreenOptions) => Promise<void>;
+                  webkitRequestFullscreen?: () => Promise<void>;
+                };
+                if (typeof el.requestFullscreen === 'function') {
+                  el.requestFullscreen({ navigationUI: 'hide' })
+                    .then(() => {
+                      const orient = screen.orientation as ScreenOrientation & {
+                        lock?: (type: string) => Promise<void>;
+                      };
+                      orient.lock?.('landscape').catch(() => {});
+                    })
+                    .catch(() => {});
+                } else if (typeof el.webkitRequestFullscreen === 'function') {
+                  el.webkitRequestFullscreen().catch(() => {});
+                }
+              }
+              onStart();
+            }}
+            className="title-start-btn w-full min-h-[42px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-[#0b0f14] font-display font-bold text-base tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shadow-lg"
           >
-            <Play className="w-5 h-5 fill-current" />
+            <Play className="w-4 h-4 fill-current shrink-0" />
             <span>Sürüşe Başla</span>
           </button>
 
-          {/* Clean Full-Width Menu Stack */}
-          <nav aria-label="Ana Menü" className="mt-2 divide-y divide-white/8 border-y border-white/8">
+          {/* Clean Full-Width Menu Stack (2-col compact grid on short landscape phones) */}
+          <nav aria-label="Ana Menü" className="title-menu-grid mt-2 divide-y divide-white/8 border-y border-white/8">
             <button
               type="button"
               onClick={onOpenMap}
-              className="w-full min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-3 text-left hover:bg-white/6 transition-colors cursor-pointer group"
+              className="title-menu-btn w-full min-w-0 min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-2 text-left hover:bg-white/6 transition-colors cursor-pointer group"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <MapIcon className="w-4 h-4 text-emerald-400 shrink-0" />
                 <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-slate-100 whitespace-nowrap">
+                  <div className="title-item-label text-[13px] font-semibold text-slate-100 truncate">
                     Türkiye Haritası
                   </div>
-                  <div className="text-[10.5px] text-slate-400 truncate">
+                  <div className="title-item-desc text-[10.5px] text-slate-400 truncate">
                     7 il, 9 otoyol, gerçek uydu/harita karoları
                   </div>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-emerald-400 transition-colors shrink-0" />
+              <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-emerald-400 transition-colors shrink-0" />
             </button>
 
             <button
               type="button"
               onClick={onOpenJobs}
-              className="w-full min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-3 text-left hover:bg-white/6 transition-colors cursor-pointer group"
+              className="title-menu-btn w-full min-w-0 min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-2 text-left hover:bg-white/6 transition-colors cursor-pointer group"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <Package className="w-4 h-4 text-amber-400 shrink-0" />
                 <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-slate-100 whitespace-nowrap">
+                  <div className="title-item-label text-[13px] font-semibold text-slate-100 truncate">
                     Sefer Pazarı
                   </div>
-                  <div className="text-[10.5px] text-slate-400 truncate">
+                  <div className="title-item-desc text-[10.5px] text-slate-400 truncate">
                     {jobCount} aktif yük kontratı ve dorse
                   </div>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
+              <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
             </button>
 
             <button
               type="button"
               onClick={onOpenGarage}
-              className="w-full min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-3 text-left hover:bg-white/6 transition-colors cursor-pointer group"
+              className="title-menu-btn w-full min-w-0 min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-2 text-left hover:bg-white/6 transition-colors cursor-pointer group"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <Warehouse className="w-4 h-4 text-amber-400 shrink-0" />
                 <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-slate-100 whitespace-nowrap">
+                  <div className="title-item-label text-[13px] font-semibold text-slate-100 truncate">
                     Garaj &amp; Galeri
                   </div>
-                  <div className="text-[10.5px] text-slate-400 truncate">
+                  <div className="title-item-desc text-[10.5px] text-slate-400 truncate">
                     {ownedTruckCount}/{totalTruckCount} çekici · kaplama, süs ve motor
                   </div>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
+              <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
             </button>
 
             <button
               type="button"
               onClick={onOpenMultiplayer}
-              className="w-full min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-3 text-left hover:bg-white/6 transition-colors cursor-pointer group"
+              className="title-menu-btn w-full min-w-0 min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-2 text-left hover:bg-white/6 transition-colors cursor-pointer group"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <Users className={`w-4 h-4 shrink-0 ${mpConnected ? 'text-emerald-400' : 'text-amber-400'}`} />
                 <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-slate-100 whitespace-nowrap">
+                  <div className="title-item-label text-[13px] font-semibold text-slate-100 truncate">
                     Konvoy · Çevrimiçi
                   </div>
-                  <div className="text-[10.5px] text-slate-400 truncate">
+                  <div className="title-item-desc text-[10.5px] text-slate-400 truncate">
                     {mpConnected
                       ? `Bağlı · ${onlineCount} sürücü yolda`
                       : 'Telefon ve bilgisayarla aynı odada sür'}
                   </div>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
+              <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
             </button>
 
             <button
               type="button"
               onClick={onOpenSettings}
-              className="w-full min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-3 text-left hover:bg-white/6 transition-colors cursor-pointer group"
+              className="title-menu-btn w-full min-w-0 min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-2 text-left hover:bg-white/6 transition-colors cursor-pointer group"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <Sliders className="w-4 h-4 text-amber-400 shrink-0" />
                 <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-slate-100 whitespace-nowrap">
+                  <div className="title-item-label text-[13px] font-semibold text-slate-100 truncate">
                     Ayarlar &amp; Direksiyon
                   </div>
-                  <div className="text-[10.5px] text-slate-400 truncate">
+                  <div className="title-item-desc text-[10.5px] text-slate-400 truncate">
                     Direksiyon seti, vites, ses ve keskinlik
                   </div>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
+              <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
             </button>
             <button
               type="button"
               onClick={onOpenMusic}
-              className="w-full min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-3 text-left hover:bg-white/6 transition-colors cursor-pointer group"
+              className="title-menu-btn w-full min-w-0 min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-2 text-left hover:bg-white/6 transition-colors cursor-pointer group"
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <Music2 className={`w-4 h-4 shrink-0 ${musicPlaying ? 'text-emerald-400' : 'text-amber-400'}`} />
                 <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-slate-100 whitespace-nowrap">
+                  <div className="title-item-label text-[13px] font-semibold text-slate-100 truncate">
                     Kabin Radyo &amp; Müzik
                   </div>
-                  <div className="text-[10.5px] text-slate-400 truncate">
+                  <div className="title-item-desc text-[10.5px] text-slate-400 truncate">
                     {musicPlaying ? 'Müzik açık · kanal değiştir (N)' : 'Pop, arabesk, halk, rap, phonk, rock, lo-fi'}
                   </div>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
+              <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
             </button>
           </nav>
         </div>
 
         {/* Bottom Live Scene Quick-Selectors */}
-        <div className="pt-2 mt-2 space-y-2">
-          <div>
-            <div className="text-[10.5px] font-medium text-slate-400 mb-1">Günün Saati</div>
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-white/5">
+        <div className="title-quick-wrap pt-2 mt-2 space-y-2 min-w-0">
+          <div className="min-w-0">
+            <div className="title-quick-label text-[10.5px] font-medium text-slate-400 mb-1 truncate">Günün Saati</div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-white/5">
               {TIME_CHOICES.map((t) => {
                 const Icon = t.icon;
                 const active = timeOfDay === t.id;
@@ -301,22 +323,22 @@ export function TitleOverlay({
                     key={t.id}
                     type="button"
                     onClick={() => onChangeTimeOfDay(t.id)}
-                    className={`min-h-[30px] px-2 py-1 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`title-quick-btn min-w-0 min-h-[30px] px-1.5 py-1 rounded-md text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap overflow-hidden ${
                       active
                         ? 'bg-amber-500 text-[#0b0f14] font-semibold'
                         : 'text-slate-300 hover:bg-white/8 hover:text-white'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t.label}</span>
+                    <span className="truncate">{t.label}</span>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div>
-            <div className="text-[10.5px] font-medium text-slate-400 mb-1">Hava Durumu</div>
+          <div className="min-w-0">
+            <div className="title-quick-label text-[10.5px] font-medium text-slate-400 mb-1 truncate">Hava Durumu</div>
             <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-white/5">
               {WEATHER_CHOICES.map((w) => {
                 const Icon = w.icon;
@@ -327,22 +349,22 @@ export function TitleOverlay({
                     type="button"
                     onClick={() => onChangeWeather(w.id)}
                     title={w.label}
-                    className={`min-h-[30px] px-1 py-0.5 rounded-md text-[10px] font-medium flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`title-quick-btn title-quick-weather min-w-0 min-h-[30px] px-1 py-0.5 rounded-md text-[10px] font-medium flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer whitespace-nowrap overflow-hidden ${
                       active
                         ? 'bg-sky-500/30 border border-sky-400/80 text-sky-100 font-semibold'
                         : 'border border-transparent text-slate-300 hover:bg-white/8 hover:text-white'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{w.label}</span>
+                    <span className="truncate max-w-full">{w.label}</span>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div>
-            <div className="text-[10.5px] font-medium text-slate-400 mb-1">
+          <div className="min-w-0">
+            <div className="title-quick-label text-[10.5px] font-medium text-slate-400 mb-1 truncate">
               Görüntü Ölçekleme (CAS)
             </div>
             <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-white/5">
@@ -353,7 +375,7 @@ export function TitleOverlay({
                     key={p.id}
                     type="button"
                     onClick={() => onChangeUpscaleMode(p.id)}
-                    className={`min-h-[28px] px-1.5 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`title-quick-btn min-w-0 min-h-[28px] px-1 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap overflow-hidden ${
                       active
                         ? 'bg-emerald-500/25 border border-emerald-400/70 text-emerald-200 font-semibold'
                         : 'border border-transparent text-slate-300 hover:bg-white/8 hover:text-white'
@@ -365,14 +387,14 @@ export function TitleOverlay({
               })}
             </div>
           </div>
-          <div>
+          <div className="title-pwa-slot">
             <PWAInstallButton />
           </div>
         </div>
       </aside>
 
       {/* Discreet bottom keyboard hint bar outside menu rail on desktop */}
-      <div className="hidden sm:flex relative z-10 flex-1 items-end justify-end p-6">
+      <div className="title-kbd-hints hidden sm:flex relative z-10 flex-1 items-end justify-end p-6">
         <div
           className="px-4 py-2 rounded-md border border-white/10 text-xs text-slate-200/95 tracking-wide whitespace-nowrap"
           style={{ backgroundColor: 'rgba(10, 15, 23, 0.72)' }}
