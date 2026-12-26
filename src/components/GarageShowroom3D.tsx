@@ -1,0 +1,628 @@
+import { useEffect, useRef } from 'react';
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { TRUCK_CATALOG } from '../game/catalog';
+import { buildTruckRig, type BuiltTruckRig } from '../game/truckBuilder';
+import type { LiveryId, TruckAccessories, TruckSpec } from '../game/types';
+
+interface GarageShowroom3DProps {
+  selectedTruck: TruckSpec;
+  paintHex: string;
+  livery: LiveryId;
+  accessories: TruckAccessories;
+  /** Optional click callback for clicking background gallery trucks (future/raycast) */
+  onSelectBgTruck?: (truckId: string) => void;
+}
+
+function createShowroomSignTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle metallic frame stripe
+  ctx.strokeStyle = '#f59e0b';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 72px system-ui, -apple-system, sans-serif';
+  ctx.fillText('YOLKAPTAN', canvas.width / 2, 74);
+
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = '700 30px system-ui, -apple-system, sans-serif';
+  ctx.fillText('TIR GALERİSİ & MODİFİYE SERVİSİ', canvas.width / 2, 136);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createFloorTileTexture(maxAniso: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#222831';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle speckled epoxy concrete variation
+  for (let i = 0; i < 3200; i++) {
+    const x = (Math.sin(i * 12.9898) * 43758.5453) % 1;
+    const y = (Math.sin(i * 78.233) * 43758.5453) % 1;
+    const px = Math.abs(x) * 512;
+    const py = Math.abs(y) * 512;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.08)';
+    ctx.fillRect(px, py, 3, 3);
+  }
+
+  // Polished tile grout lines
+  ctx.strokeStyle = 'rgba(148,163,184,0.16)';
+  ctx.lineWidth = 3;
+  for (let p = 0; p <= 512; p += 128) {
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, 512);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, p);
+    ctx.lineTo(512, p);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 7);
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(128, 128, 22, 128, 128, 124);
+  grad.addColorStop(0, 'rgba(0,0,0,0.72)');
+  grad.addColorStop(0.55, 'rgba(0,0,0,0.34)');
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function detectSoftwareGl(): boolean {
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2');
+  if (!gl) return true;
+  const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+  const gpu = String(gl.getParameter(param));
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+}
+
+interface ShowroomInternals {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  renderer: THREE.WebGLRenderer;
+  turntableGroup: THREE.Group;
+  activeRig: BuiltTruckRig | null;
+  activeTruckId: string;
+  bgTrucks: THREE.Group[];
+  requestRender: () => void;
+  setTruckVisuals: (
+    spec: TruckSpec,
+    paintHex: string,
+    livery: LiveryId,
+    accessories: TruckAccessories
+  ) => void;
+}
+
+export function GarageShowroom3D({
+  selectedTruck,
+  paintHex,
+  livery,
+  accessories,
+  onSelectBgTruck,
+}: GarageShowroom3DProps) {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const internalsRef = useRef<ShowroomInternals | null>(null);
+  const onSelectBgTruckRef = useRef(onSelectBgTruck);
+  onSelectBgTruckRef.current = onSelectBgTruck;
+
+  // Store latest initial props in refs for first mount
+  const initPropsRef = useRef({ selectedTruck, paintHex, livery, accessories });
+  initPropsRef.current = { selectedTruck, paintHex, livery, accessories };
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const isSoftwareGl = detectSoftwareGl();
+    const isMobile =
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+      (window.matchMedia?.('(pointer: coarse)').matches && Math.min(window.screen.width, window.screen.height) <= 900);
+    const cores = navigator.hardwareConcurrency || 4;
+    const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
+    const isLowEnd = isSoftwareGl || (isMobile && (cores <= 4 || mem <= 4));
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl && !isLowEnd,
+      powerPreference: isMobile ? 'default' : 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    const dprCap = isLowEnd ? 1 : isMobile ? 1.25 : 2;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
+    renderer.shadowMap.enabled = !isLowEnd;
+    renderer.shadowMap.type = isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    renderer.setSize(width, height);
+    container.appendChild(renderer.domElement);
+
+    const maxAniso = Math.min(isLowEnd ? 2 : isMobile ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x131922);
+    scene.fog = new THREE.FogExp2(0x131922, 0.016);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRT.texture;
+    pmrem.dispose();
+
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.2, 120);
+
+    // Balanced warm/cool studio dealership lighting rig
+    const hemi = new THREE.HemisphereLight(0xcbe2ff, 0x262930, 0.95);
+    scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.3);
+    keyLight.position.set(10, 14, 11);
+    keyLight.castShadow = !isLowEnd;
+    if (!isLowEnd) {
+      const sSz = isMobile ? 512 : 1024;
+      keyLight.shadow.mapSize.set(sSz, sSz);
+      keyLight.shadow.camera.left = -12;
+      keyLight.shadow.camera.right = 12;
+      keyLight.shadow.camera.top = 12;
+      keyLight.shadow.camera.bottom = -12;
+      keyLight.shadow.camera.near = 2;
+      keyLight.shadow.camera.far = 36;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.02;
+    }
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x7cc4ff, 1.35);
+    rimLight.position.set(-12, 8, -10);
+    scene.add(rimLight);
+
+    const frontFill = new THREE.DirectionalLight(0xfff8ed, 0.75);
+    frontFill.position.set(-5, 4, 14);
+    scene.add(frontFill);
+
+    // Showroom Hall Architecture
+    const floorTex = createFloorTileTexture(maxAniso);
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: floorTex,
+      roughness: 0.42,
+      metalness: 0.16,
+    });
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0x252d3a,
+      roughness: 0.85,
+      metalness: 0.08,
+    });
+    const lowerWallMat = new THREE.MeshStandardMaterial({
+      color: 0x1a202a,
+      roughness: 0.82,
+      metalness: 0.12,
+    });
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0x475569,
+      roughness: 0.36,
+      metalness: 0.72,
+    });
+    const amberLedMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const whiteLedMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    const redToolMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.42, metalness: 0.28 });
+    const drumBlueMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.45, metalness: 0.4 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x14181e, roughness: 0.92 });
+    const rollerDoorMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.48 });
+
+    // Main Showroom Floor
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(46, 38), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    // Amber safety ring painted around turntable perimeter
+    const safetyRing = new THREE.Mesh(
+      new THREE.RingGeometry(5.65, 5.9, 64),
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
+    );
+    safetyRing.rotation.x = -Math.PI / 2;
+    safetyRing.position.y = 0.02;
+    scene.add(safetyRing);
+
+    // Central raised rotating turntable platform
+    const turntableGroup = new THREE.Group();
+    const deck = new THREE.Mesh(
+      new THREE.CylinderGeometry(5.4, 5.6, 0.22, 64),
+      new THREE.MeshStandardMaterial({ color: 0x2c3442, roughness: 0.36, metalness: 0.32 })
+    );
+    deck.position.y = 0.11;
+    deck.receiveShadow = true;
+    turntableGroup.add(deck);
+
+    const rim = new THREE.Mesh(
+      new THREE.TorusGeometry(5.45, 0.06, 10, 64),
+      new THREE.MeshStandardMaterial({ color: 0xd97706, emissive: 0xf59e0b, emissiveIntensity: 0.55, roughness: 0.3, metalness: 0.4 })
+    );
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 0.18;
+    turntableGroup.add(rim);
+
+    // Soft contact shadow directly underneath the turntable truck
+    const contactShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.2, 9.6),
+      new THREE.MeshBasicMaterial({
+        map: createContactShadowTexture(),
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.62,
+      })
+    );
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.y = 0.23;
+    turntableGroup.add(contactShadow);
+    scene.add(turntableGroup);
+
+    // Rear showroom wall + side walls
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(44, 11.5, 0.6), wallMat);
+    backWall.position.set(0, 5.75, -13.5);
+    scene.add(backWall);
+
+    const backWainscot = new THREE.Mesh(new THREE.BoxGeometry(44, 2.2, 0.66), lowerWallMat);
+    backWainscot.position.set(0, 1.1, -13.45);
+    scene.add(backWainscot);
+
+    const accentStripe = new THREE.Mesh(new THREE.BoxGeometry(44, 0.18, 0.72), amberLedMat);
+    accentStripe.position.set(0, 2.25, -13.42);
+    scene.add(accentStripe);
+
+    [-21.5, 21.5].forEach((wx) => {
+      const sWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 11.5, 34), wallMat);
+      sWall.position.set(wx, 5.75, 2.5);
+      scene.add(sWall);
+    });
+
+    // Steel truss columns along rear & side walls
+    [-16, -8, 0, 8, 16].forEach((cx) => {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.45, 11.5, 0.55), steelMat);
+      col.position.set(cx, 5.75, -13.05);
+      scene.add(col);
+    });
+
+    // Industrial roller bay doors on back wall flanking center sign
+    [-12, 12].forEach((dx) => {
+      const door = new THREE.Mesh(new THREE.BoxGeometry(6.4, 5.4, 0.25), rollerDoorMat);
+      door.position.set(dx, 2.7, -13.15);
+      scene.add(door);
+      const frameTop = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.3, 0.4), amberLedMat);
+      frameTop.position.set(dx, 5.5, -13.1);
+      scene.add(frameTop);
+    });
+
+    // Backlit YOLKAPTAN Gallery Sign centered on rear wall
+    const signTex = createShowroomSignTexture();
+    const signPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(11.6, 2.15),
+      new THREE.MeshBasicMaterial({ map: signTex })
+    );
+    signPanel.position.set(0, 7.6, -13.08);
+    scene.add(signPanel);
+
+    // Overhead steel roof trusses & linear LED light fixtures
+    [-9, -3, 3, 9].forEach((tz) => {
+      const truss = new THREE.Mesh(new THREE.BoxGeometry(43, 0.35, 0.35), steelMat);
+      truss.position.set(0, 10.6, tz);
+      scene.add(truss);
+      [-8, 0, 8].forEach((lx) => {
+        const lamp = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.14, 0.45), whiteLedMat);
+        lamp.position.set(lx, 10.35, tz);
+        scene.add(lamp);
+      });
+    });
+
+    // Workshop props: red rolling tool cabinet, stacked spare tires, blue oil drums
+    const toolChest = new THREE.Mesh(new RoundedBoxGeometry(2.2, 1.45, 0.9, 2, 0.05), redToolMat);
+    toolChest.position.set(-6.5, 0.72, -12.2);
+    scene.add(toolChest);
+    const toolTop = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.1, 0.96), steelMat);
+    toolTop.position.set(-6.5, 1.48, -12.2);
+    scene.add(toolTop);
+
+    [0, 1, 2].forEach((ti) => {
+      const spare = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.32, 18), tireMat);
+      spare.position.set(6.4, 0.16 + ti * 0.33, -12.1);
+      scene.add(spare);
+    });
+    [0, 1].forEach((di) => {
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.92, 14), drumBlueMat);
+      drum.position.set(7.8 + di * 0.78, 0.46, -12.0);
+      scene.add(drum);
+    });
+
+    // Background showroom display bays with 4 real 3D parked dealership trucks!
+    const bgTrucks: THREE.Group[] = [];
+    const bgConfigs = [
+      { spec: TRUCK_CATALOG[1], x: -12.2, z: -6.8, rot: 0.48 },
+      { spec: TRUCK_CATALOG[3], x: 12.2, z: -6.8, rot: -0.48 },
+      { spec: TRUCK_CATALOG[6] ?? TRUCK_CATALOG[2], x: -13.6, z: 2.8, rot: 1.05 },
+      { spec: TRUCK_CATALOG[7] ?? TRUCK_CATALOG[4], x: 13.6, z: 2.8, rot: -1.05 },
+    ];
+    for (const cfg of bgConfigs) {
+      if (!cfg.spec) continue;
+      const rig = buildTruckRig(cfg.spec, cfg.spec.defaultColor);
+      rig.applyDirt(0, cfg.spec.defaultColor, 'solid');
+      rig.root.position.set(cfg.x, 0, cfg.z);
+      rig.root.rotation.y = cfg.rot;
+      rig.root.userData.truckId = cfg.spec.id;
+      for (const m of rig.headlightMeshes) m.emissiveIntensity = 0.85;
+      scene.add(rig.root);
+      bgTrucks.push(rig.root);
+    }
+
+    // Orbit camera state (drag/touch to inspect truck 360°, wheel to zoom)
+    let yaw = 0.56;
+    let targetYaw = 0.56;
+    let pitch = 0.20;
+    let targetPitch = 0.20;
+    let distance = 13.8;
+    let targetDistance = 13.8;
+    const lookTarget = new THREE.Vector3(-0.35, 1.55, 0);
+
+    const updateCamera = () => {
+      const clampedPitch = Math.max(0.08, Math.min(0.68, pitch));
+      const clampedDist = Math.max(7.0, Math.min(16.8, distance));
+      camera.position.set(
+        lookTarget.x + Math.sin(yaw) * Math.cos(clampedPitch) * clampedDist,
+        lookTarget.y + Math.sin(clampedPitch) * clampedDist,
+        lookTarget.z + Math.cos(yaw) * Math.cos(clampedPitch) * clampedDist
+      );
+      camera.lookAt(lookTarget);
+    };
+    updateCamera();
+
+    // Coalesced on-demand renderer paced cleanly on software WebGL
+    let frameId = 0;
+    let disposed = false;
+    let renderBusy = false;
+    let renderDirty = false;
+    let animating = false;
+
+    const afterDraw = (cb: () => void) => {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const st = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (st === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 80);
+        }
+      };
+      frameId = window.setTimeout(poll, 5);
+    };
+
+    const requestRender = () => {
+      if (disposed) return;
+      if (renderBusy) {
+        renderDirty = true;
+        return;
+      }
+      renderBusy = true;
+      frameId = requestAnimationFrame(() => {
+        if (disposed) return;
+        renderDirty = false;
+
+        if (isSoftwareGl) {
+          yaw = targetYaw;
+          pitch = targetPitch;
+          distance = targetDistance;
+          animating = false;
+        } else {
+          const k = 0.16;
+          yaw += (targetYaw - yaw) * k;
+          pitch += (targetPitch - pitch) * k;
+          distance += (targetDistance - distance) * k;
+          animating =
+            Math.abs(targetYaw - yaw) > 0.002 ||
+            Math.abs(targetPitch - pitch) > 0.002 ||
+            Math.abs(targetDistance - distance) > 0.01;
+        }
+        updateCamera();
+        renderer.render(scene, camera);
+
+        const done = () => {
+          renderBusy = false;
+          if (!disposed && (renderDirty || animating)) {
+            requestRender();
+          }
+        };
+        if (isSoftwareGl) afterDraw(done);
+        else done();
+      });
+    };
+
+    const setTruckVisuals = (
+      spec: TruckSpec,
+      pHex: string,
+      liv: LiveryId,
+      acc: TruckAccessories
+    ) => {
+      const st = internalsRef.current;
+      if (!st) return;
+      if (!st.activeRig || st.activeTruckId !== spec.id) {
+        if (st.activeRig) {
+          turntableGroup.remove(st.activeRig.root);
+        }
+        const rig = buildTruckRig(spec, pHex);
+        rig.root.position.set(0, 0.22, 0);
+        turntableGroup.add(rig.root);
+        st.activeRig = rig;
+        st.activeTruckId = spec.id;
+      }
+      st.activeRig.applyLivery(liv, pHex);
+      st.activeRig.applyAccessories(acc);
+      st.activeRig.applyDirt(0, pHex, liv);
+      for (const m of st.activeRig.headlightMeshes) m.emissiveIntensity = 1.6;
+      st.activeRig.beaconLightMat.emissiveIntensity =
+        acc.roofBeacons || spec.cabStyle === 'heavy-construction' ? 2.8 : 0.2;
+      requestRender();
+    };
+
+    internalsRef.current = {
+      scene,
+      camera,
+      renderer,
+      turntableGroup,
+      activeRig: null,
+      activeTruckId: '',
+      bgTrucks,
+      requestRender,
+      setTruckVisuals,
+    };
+
+    // Mount initial truck immediately
+    setTruckVisuals(
+      initPropsRef.current.selectedTruck,
+      initPropsRef.current.paintHex,
+      initPropsRef.current.livery,
+      initPropsRef.current.accessories
+    );
+
+    // Drag/Touch orbit controls + Wheel zoom + Raycast click on background showroom trucks
+    let dragging = false;
+    let moved = false;
+    let lastX = 0;
+    let lastY = 0;
+    const dom = renderer.domElement;
+    dom.style.cursor = 'grab';
+    dom.style.touchAction = 'none';
+
+    const onPointerDown = (e: PointerEvent) => {
+      dragging = true;
+      moved = false;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      dom.style.cursor = 'grabbing';
+      try {
+        dom.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!dragging) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      targetYaw -= dx * 0.0075;
+      targetPitch = Math.max(0.08, Math.min(0.68, targetPitch + dy * 0.0055));
+      requestRender();
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (!dragging) return;
+      dragging = false;
+      dom.style.cursor = 'grab';
+      try {
+        dom.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      if (!moved && onSelectBgTruckRef.current) {
+        const rect = dom.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+          ((e.clientX - rect.left) / rect.width) * 2 - 1,
+          -((e.clientY - rect.top) / rect.height) * 2 + 1
+        );
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(ndc, camera);
+        const hits = ray.intersectObjects(bgTrucks, true);
+        if (hits.length > 0) {
+          let obj: THREE.Object3D | null = hits[0].object;
+          while (obj && !obj.userData.truckId) obj = obj.parent;
+          if (obj && typeof obj.userData.truckId === 'string') {
+            onSelectBgTruckRef.current(obj.userData.truckId);
+          }
+        }
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      targetDistance = Math.max(7.0, Math.min(16.8, targetDistance + e.deltaY * 0.008));
+      requestRender();
+    };
+    const onResize = () => {
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || window.innerHeight;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      requestRender();
+    };
+
+    dom.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      dom.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', onResize);
+      envRT.dispose();
+      floorTex.dispose();
+      signTex.dispose();
+      renderer.dispose();
+      if (dom.parentNode === container) container.removeChild(dom);
+      internalsRef.current = null;
+    };
+  }, []);
+
+  // Update turntable 3D truck live when selection, paint, livery, or accessories change
+  useEffect(() => {
+    internalsRef.current?.setTruckVisuals(selectedTruck, paintHex, livery, accessories);
+  }, [selectedTruck, paintHex, livery, accessories]);
+
+  return <div ref={mountRef} className="absolute inset-0 w-full h-full" />;
+}

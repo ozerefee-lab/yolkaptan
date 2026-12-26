@@ -1,0 +1,1342 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CharacterModal } from './components/CharacterModal';
+import { DrivingHud } from './components/DrivingHud';
+import { GarageModal } from './components/GarageModal';
+import { JobsModal } from './components/JobsModal';
+import { MapModal } from './components/MapModal';
+import { MultiplayerModal } from './components/MultiplayerModal';
+import { ChevronDown, ChevronUp, Phone, PhoneOff, Video, X } from 'lucide-react';
+import { MusicPlayerModal, type SpotifyEmbedItem } from './components/MusicPlayerModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { DeliveryModal, PauseModal } from './components/StatusModals';
+import { TitleOverlay } from './components/TitleOverlay';
+import { TouchControls } from './components/TouchControls';
+import { WheelSettingsModal } from './components/WheelSettingsModal';
+import { YolPhoneModal, type PhoneTab } from './components/YolPhoneModal';
+import {
+  loadYolGramPosts,
+  saveYolGramPosts,
+  type YolGramPost,
+} from './game/yolgram';
+import {
+  createReelFromPost,
+  loadReels,
+  saveReels,
+  type ReelItem,
+} from './game/reels';
+import { DEFAULT_DRIVER_APPEARANCE } from './game/character';
+import { WebRTCCallManager, type CallSnapshot } from './game/webrtcCall';
+import {
+  MUSIC_STATIONS,
+  RadioMusicEngine,
+  type CustomTrack,
+  type MusicGenreId,
+} from './game/music';
+import { getCityById } from './game/world';
+import { getUpscalePreset } from './game/casShader';
+import {
+  ACCESSORY_ITEMS,
+  DEFAULT_ACCESSORIES,
+  LIVERY_PRESETS,
+  TRUCK_CATALOG,
+  generateFreightJobs,
+  getTruckById,
+} from './game/catalog';
+import { MultiplayerClient, type MultiplayerStatus } from './game/multiplayer';
+import {
+  calculateDeliverySummary,
+  formatMoneyTRY,
+  loadSaveData,
+  persistSaveData,
+  purchaseTruck,
+  selectOrBuyLivery,
+  toggleOrBuyAccessory,
+  upgradeTruckEngine,
+} from './game/economy';
+import { TruckSimEngine } from './game/engine';
+import type {
+  DeliverySummary,
+  DriverAppearance,
+  FreightJob,
+  GameScreenState,
+  HudSnapshot,
+  LiveryId,
+  LiveInputState,
+  ModalType,
+  RemotePlayerState,
+  SaveData,
+  TimeOfDay,
+  TruckAccessories,
+  UpscaleMode,
+  WeatherType,
+  WheelSettings,
+} from './game/types';
+
+const INITIAL_HUD: HudSnapshot = {
+  speedKmh: 0,
+  rpm: 680,
+  gear: 0,
+  gearLabel: 'N',
+  fuelPercent: 100,
+  damagePercent: 0,
+  headlights: true,
+  leftSignal: false,
+  rightSignal: false,
+  hazards: false,
+  handbrake: false,
+  cruiseControl: false,
+  cruiseTargetKmh: 80,
+  cameraMode: 'chase',
+  nearestCityName: 'İstanbul',
+  activeJob: null,
+  truckX: 0,
+  truckZ: 0,
+  truckHeading: 0,
+  trailerAngleDiff: 0,
+  steerAngle: 0,
+  throttle: 0,
+  brake: 0,
+  wheelConnected: false,
+  wheelName: '',
+  activeSource: 'keyboard',
+  jackknifeWarning: false,
+  speedLimitKmh: 90,
+  offRoadWarning: false,
+  hornActive: false,
+  dirtPercent: 0,
+  wipersOn: false,
+  beaconsOn: false,
+  retarderOn: false,
+  nearStation: null,
+  weather: 'clear',
+  timeOfDay: 'morning',
+  clockLabel: '09:30',
+  transmission: 'automatic',
+  rangeHigh: false,
+  onFoot: false,
+  nearTruckToBoard: false,
+};
+
+const INITIAL_CALL_STATE: CallSnapshot = {
+  phase: 'idle',
+  peerId: null,
+  peerName: '',
+  isVideo: true,
+  micMuted: false,
+  camOff: false,
+  facingMode: 'user',
+  durationSec: 0,
+  error: null,
+  localStream: null,
+  remoteStream: null,
+};
+
+const INITIAL_LIVE_INPUT: LiveInputState = {
+  steer: 0,
+  throttle: 0,
+  brake: 0,
+  clutch: 0,
+  handbrake: false,
+  rawGamepadConnected: false,
+  rawGamepadName: '',
+  rawAxes: [],
+  rawButtons: [],
+  activeSource: 'keyboard',
+};
+
+export default function App() {
+  const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<TruckSimEngine | null>(null);
+
+  const [save, setSave] = useState<SaveData>(() => loadSaveData());
+  const [screen, setScreen] = useState<GameScreenState>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('autostart') === '1' ? 'playing' : 'title';
+  });
+  const [modal, setModal] = useState<ModalType>('none');
+  useEffect(() => {
+    engineRef.current?.setRenderSuspended(modal === 'garage');
+  }, [modal]);
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [liveInput, setLiveInput] = useState<LiveInputState>(INITIAL_LIVE_INPUT);
+  const [muted, setMuted] = useState(false);
+  const [activeJob, setActiveJob] = useState<FreightJob | null>(null);
+  const [deliverySummary, setDeliverySummary] = useState<DeliverySummary | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // In-game Kabin Radyo & Music state (8 built-in genres + custom audio playlist)
+  const musicRef = useRef<RadioMusicEngine | null>(null);
+  const [musicPlaying, setMusicPlaying] = useState(false);
+  const [musicGenre, setMusicGenre] = useState<MusicGenreId>('turkish_pop');
+  const [musicVolume, setMusicVolume] = useState(0.55);
+  const [customTracks, setCustomTracks] = useState<CustomTrack[]>([]);
+  const [activeCustomIdx, setActiveCustomIdx] = useState(0);
+  const [spotifyItem, setSpotifyItem] = useState<SpotifyEmbedItem | null>(null);
+  const [spotifyCompact, setSpotifyCompact] = useState(false);
+
+  const [touchEnabled, setTouchEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(pointer: coarse)').matches ||
+      window.innerWidth < 900
+    );
+  });
+
+  const mpClientRef = useRef<MultiplayerClient | null>(null);
+  const [mpStatus, setMpStatus] = useState<MultiplayerStatus>('disconnected');
+  const [mpRoom, setMpRoom] = useState<string>(() => {
+    const p = new URLSearchParams(window.location.search).get('room');
+    return p ? p.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) || 'ISTANBUL' : 'ISTANBUL';
+  });
+  const [driverName, setDriverName] = useState<string>(() => {
+    try {
+      return localStorage.getItem('yolkaptan_driver_name') || `Kaptan${Math.floor(10 + Math.random() * 89)}`;
+    } catch {
+      return 'Kaptan';
+    }
+  });
+  const driverNameRef = useRef(driverName);
+  driverNameRef.current = driverName;
+  const [remotePlayers, setRemotePlayers] = useState<RemotePlayerState[]>([]);
+
+  // YolTelefon (YolGram, Selfie Kamera & WebRTC Sesli/Görüntülü Arama)
+  const [phoneTab, setPhoneTab] = useState<PhoneTab>('yolgram');
+  const [yolGramPosts, setYolGramPosts] = useState<YolGramPost[]>(() => loadYolGramPosts());
+  const [reels, setReels] = useState<ReelItem[]>(() => loadReels());
+  const callRef = useRef<WebRTCCallManager | null>(null);
+  const [callState, setCallState] = useState<CallSnapshot>(INITIAL_CALL_STATE);
+
+  useEffect(() => {
+    saveYolGramPosts(yolGramPosts);
+  }, [yolGramPosts]);
+
+  useEffect(() => {
+    saveReels(reels);
+  }, [reels]);
+
+  const jobs = useMemo(() => generateFreightJobs('istanbul'), []);
+  const activeTruck = useMemo(() => getTruckById(save.activeTruckId), [save.activeTruckId]);
+  const activeTruckName = `${activeTruck.brand} ${activeTruck.model}`;
+
+  // Refs for latest state inside engine callbacks without recreating WebGLRenderer
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const activeJobRef = useRef(activeJob);
+  activeJobRef.current = activeJob;
+  const modalRef = useRef(modal);
+  modalRef.current = modal;
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const hudRef = useRef(hud);
+  hudRef.current = hud;
+
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 2600);
+  };
+
+  const customTracksRef = useRef<CustomTrack[]>(customTracks);
+  customTracksRef.current = customTracks;
+
+  useEffect(() => {
+    const engine = new RadioMusicEngine();
+    musicRef.current = engine;
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      engine.dispose();
+      musicRef.current = null;
+      customTracksRef.current.forEach((t) => URL.revokeObjectURL(t.url));
+    };
+  }, []);
+
+  // Persist save state cleanly on changes
+  useEffect(() => {
+    persistSaveData(save);
+  }, [save]);
+
+  // Keep engine's 3D playable driver synced with saved appearance
+  useEffect(() => {
+    const appearance = save.driverAppearance ?? DEFAULT_DRIVER_APPEARANCE;
+    engineRef.current?.setDriverAppearance(appearance);
+  }, [save.driverAppearance]);
+
+  // Mirror game state onto document.body.dataset.state
+  useEffect(() => {
+    document.body.dataset.state = screen === 'delivery' ? 'gameover' : screen;
+  }, [screen]);
+
+  // Mount Three.js engine once
+  useEffect(() => {
+    const host = canvasHostRef.current;
+    if (!host) return;
+
+    const engine = new TruckSimEngine(
+      host,
+      saveRef.current.activeTruckId,
+      saveRef.current.truckPaints[saveRef.current.activeTruckId] ?? '#e2e8f0',
+      saveRef.current.truckEngineTiers[saveRef.current.activeTruckId] ?? 0,
+      saveRef.current.wheelSettings,
+      {
+        onHudUpdate: (nextHud) => {
+          setHud(nextHud);
+          const eng = engineRef.current;
+          if (eng && mpClientRef.current?.getStatus() === 'connected') {
+            mpClientRef.current.sendState(eng.getBroadcastState(driverNameRef.current));
+          }
+        },
+        onLiveInput: (nextInput) => {
+          if (modalRef.current === 'settings') {
+            setLiveInput(nextInput);
+          }
+        },
+        onJobDelivered: (elapsedSec, damageDelta, fuelUsedL) => {
+          const job = activeJobRef.current;
+          if (!job) return;
+          const summary = calculateDeliverySummary(
+            job,
+            saveRef.current.money,
+            elapsedSec,
+            damageDelta,
+            fuelUsedL
+          );
+          setSave((prev) => ({
+            ...prev,
+            money: prev.money + summary.totalEarned,
+            completedJobs: prev.completedJobs + 1,
+            totalDistanceKm: prev.totalDistanceKm + job.distanceKm,
+            xp: prev.xp + Math.round(job.distanceKm * 1.5),
+          }));
+          setActiveJob(null);
+          setDeliverySummary(summary);
+          setScreen('delivery');
+          engineRef.current?.setScreenState('delivery');
+        },
+        onRequestModalPause: () => {
+          if (modalRef.current !== 'none') {
+            setModal('none');
+            engineRef.current?.setScreenState(
+              screenRef.current === 'playing' ? 'playing' : screenRef.current
+            );
+          } else if (screenRef.current === 'playing') {
+            setScreen('paused');
+            engineRef.current?.setScreenState('paused');
+          } else if (screenRef.current === 'paused') {
+            setScreen('playing');
+            engineRef.current?.setScreenState('playing');
+          }
+        },
+        onNotice: (message) => {
+          showToast(message);
+        },
+      }
+    );
+
+    const mpClient = new MultiplayerClient({
+      onStatusChange: (status, room) => {
+        setMpStatus(status);
+        setMpRoom(room);
+      },
+      onPlayersChange: (players) => {
+        setRemotePlayers(players);
+      },
+      onPlayerUpsert: (player) => {
+        engineRef.current?.upsertRemotePlayer(player);
+      },
+      onPlayerRemove: (id) => {
+        engineRef.current?.removeRemotePlayer(id);
+      },
+      onError: (msg) => {
+        showToast(msg);
+      },
+      onCallSignal: (signal) => {
+        callRef.current?.handleSignal(signal);
+      },
+    });
+    mpClientRef.current = mpClient;
+
+    const callManager = new WebRTCCallManager(mpClient, (nextCall) => {
+      setCallState(nextCall);
+      if (nextCall.error) {
+        showToast(nextCall.error);
+      }
+    });
+    callRef.current = callManager;
+
+    engineRef.current = engine;
+    const initTruckId = saveRef.current.activeTruckId;
+    engine.setLivery(saveRef.current.truckLiveries[initTruckId] ?? 'solid');
+    engine.setAccessories({
+      ...DEFAULT_ACCESSORIES,
+      ...(saveRef.current.truckAccessories[initTruckId] ?? {}),
+    });
+    engine.setDriverAppearance(saveRef.current.driverAppearance ?? DEFAULT_DRIVER_APPEARANCE);
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      engine.setScreenState('playing');
+    }
+    const urlRoom = params.get('room');
+    if (urlRoom) {
+      mpClient.connect(urlRoom, engine.getBroadcastState(driverNameRef.current));
+    }
+
+    return () => {
+      callManager.dispose();
+      callRef.current = null;
+      mpClient.disconnect();
+      mpClientRef.current = null;
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Enter / Space starts from Title screen; Escape closes modals or resumes from Pause cleanly
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        if (modal !== 'none') {
+          e.preventDefault();
+          closeModal();
+          return;
+        }
+        if (screen === 'paused') {
+          e.preventDefault();
+          setScreen('playing');
+          engineRef.current?.setScreenState('playing');
+          return;
+        }
+      }
+      if (
+        screen === 'title' &&
+        modal === 'none' &&
+        (e.code === 'Enter' || e.code === 'Space') &&
+        !(e.target instanceof HTMLButtonElement) &&
+        !(e.target instanceof HTMLInputElement)
+      ) {
+        e.preventDefault();
+        handleStart();
+        return;
+      }
+      if (e.code === 'KeyM' && !(e.target instanceof HTMLInputElement)) {
+        if (modal === 'map') {
+          e.preventDefault();
+          closeModal();
+          return;
+        }
+        if (modal === 'none' && (screen === 'playing' || screen === 'title' || screen === 'paused')) {
+          e.preventDefault();
+          openModal('map');
+          return;
+        }
+      }
+      if (e.code === 'KeyN' && !(e.target instanceof HTMLInputElement)) {
+        if (modal === 'music') {
+          e.preventDefault();
+          closeModal();
+          return;
+        }
+        if (modal === 'none' && (screen === 'playing' || screen === 'title' || screen === 'paused')) {
+          e.preventDefault();
+          openModal('music');
+          return;
+        }
+      }
+      if (
+        e.code === 'KeyT' &&
+        !(e.target instanceof HTMLInputElement) &&
+        !(e.target instanceof HTMLTextAreaElement)
+      ) {
+        if (modal === 'phone') {
+          e.preventDefault();
+          closeModal();
+          return;
+        }
+        if (modal === 'none' && (screen === 'playing' || screen === 'title' || screen === 'paused')) {
+          e.preventDefault();
+          setPhoneTab('yolgram');
+          openModal('phone');
+          return;
+        }
+      }
+      if (screen === 'playing' && modal === 'none' && (e.code === 'KeyG' || e.code === 'KeyY')) {
+        const station = hudRef.current.nearStation;
+        if (station) {
+          if (e.code === 'KeyG' && station.kind === 'fuel') {
+            e.preventDefault();
+            handleStationAction();
+          } else if (e.code === 'KeyY' && station.kind === 'wash') {
+            e.preventDefault();
+            handleStationAction();
+          }
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [screen, modal]);
+
+  const handleStart = () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setModal('none');
+    setScreen('playing');
+    engineRef.current?.setScreenState('playing');
+  };
+
+  const openModal = (nextModal: ModalType) => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    setModal(nextModal);
+    if (screen === 'playing') {
+      engineRef.current?.setScreenState('paused');
+    }
+  };
+
+  const closeModal = () => {
+    setModal('none');
+    if (screen === 'playing') {
+      engineRef.current?.setScreenState('playing');
+    }
+  };
+
+  const handleFastTravel = (cityId: string) => {
+    const city = getCityById(cityId);
+    engineRef.current?.teleportToCity(cityId);
+    setModal('none');
+    setScreen('playing');
+    engineRef.current?.setScreenState('playing');
+    showToast(`${city.plateCode} · ${city.name} iline geçildi`);
+  };
+
+  const applyTruckCustomizations = (truckId: string, sourceSave: SaveData) => {
+    engineRef.current?.setLivery(sourceSave.truckLiveries[truckId] ?? 'solid');
+    engineRef.current?.setAccessories({
+      ...DEFAULT_ACCESSORIES,
+      ...(sourceSave.truckAccessories[truckId] ?? {}),
+    });
+  };
+
+  const commitSave = (nextSave: SaveData) => {
+    saveRef.current = nextSave;
+    setSave(nextSave);
+  };
+
+  const handleSelectTruck = (truckId: string) => {
+    const cur = saveRef.current;
+    const truck = getTruckById(truckId);
+    const paint = cur.truckPaints[truckId] ?? truck.defaultColor;
+    const tier = cur.truckEngineTiers[truckId] ?? 0;
+    commitSave({ ...cur, activeTruckId: truckId });
+    engineRef.current?.setActiveTruck(truckId, paint, tier);
+    applyTruckCustomizations(truckId, cur);
+    showToast(`${truck.brand} ${truck.model} seçildi`);
+  };
+
+  const handleBuyTruck = (truckId: string) => {
+    const res = purchaseTruck(saveRef.current, truckId);
+    if (!res.ok) {
+      showToast('Bu tır için yeterli bakiyeniz yok');
+      return;
+    }
+    const truck = getTruckById(truckId);
+    commitSave(res.nextSave);
+    engineRef.current?.setActiveTruck(truckId, truck.defaultColor, 0);
+    applyTruckCustomizations(truckId, res.nextSave);
+    showToast(`${truck.brand} ${truck.model} satın alındı!`);
+  };
+
+  const handleChangePaint = (truckId: string, hex: string) => {
+    const cur = saveRef.current;
+    commitSave({
+      ...cur,
+      truckPaints: { ...cur.truckPaints, [truckId]: hex },
+    });
+    if (truckId === cur.activeTruckId) {
+      engineRef.current?.setPaintColor(hex);
+    }
+  };
+
+  const handleSelectLivery = (truckId: string, liveryId: LiveryId) => {
+    const res = selectOrBuyLivery(saveRef.current, truckId, liveryId);
+    if (!res.ok) {
+      showToast('Bu kaplama için yeterli bakiyeniz yok');
+      return;
+    }
+    commitSave(res.nextSave);
+    if (truckId === res.nextSave.activeTruckId) {
+      engineRef.current?.setLivery(liveryId);
+    }
+    const preset = LIVERY_PRESETS.find((l) => l.id === liveryId);
+    showToast(`${preset?.label ?? 'Kaplama'} uygulandı`);
+  };
+
+  const handleToggleAccessory = (truckId: string, key: keyof TruckAccessories) => {
+    const res = toggleOrBuyAccessory(saveRef.current, truckId, key);
+    if (!res.ok) {
+      showToast('Bu aksesuar için yeterli bakiyeniz yok');
+      return;
+    }
+    commitSave(res.nextSave);
+    if (truckId === res.nextSave.activeTruckId) {
+      engineRef.current?.setAccessories({
+        ...DEFAULT_ACCESSORIES,
+        ...(res.nextSave.truckAccessories[truckId] ?? {}),
+      });
+    }
+    const item = ACCESSORY_ITEMS.find((a) => a.key === key);
+    showToast(`${item?.label ?? 'Aksesuar'} ${res.enabled ? 'takıldı' : 'çıkarıldı'}`);
+  };
+
+  const handleStationAction = () => {
+    const station = hudRef.current.nearStation;
+    if (!station) return;
+    if (station.cost <= 0) {
+      showToast(station.kind === 'fuel' ? 'Depo zaten dolu!' : 'Araç zaten tertemiz!');
+      return;
+    }
+    if (saveRef.current.money < station.cost) {
+      showToast(`Yetersiz bakiye (${formatMoneyTRY(station.cost)} gerekli)`);
+      return;
+    }
+    commitSave({ ...saveRef.current, money: Math.max(0, saveRef.current.money - station.cost) });
+    if (station.kind === 'fuel') {
+      engineRef.current?.completeRefuel();
+      showToast(`Yakıt dolduruldu (-${formatMoneyTRY(station.cost)})`);
+    } else {
+      engineRef.current?.completeWash();
+      showToast(`Tır yıkandı ve parlatıldı (-${formatMoneyTRY(station.cost)})`);
+    }
+  };
+
+  const handleUpgradeEngine = (truckId: string, targetTier: number) => {
+    const res = upgradeTruckEngine(saveRef.current, truckId, targetTier);
+    if (!res.ok) return;
+    commitSave(res.nextSave);
+    const paint = res.nextSave.truckPaints[truckId] ?? getTruckById(truckId).defaultColor;
+    engineRef.current?.setActiveTruck(truckId, paint, targetTier);
+    applyTruckCustomizations(truckId, res.nextSave);
+    showToast('Motor güçlendirmesi tamamlandı!');
+  };
+
+  const handleWheelSettingsChange = (nextSettings: WheelSettings) => {
+    setSave((prev) => ({ ...prev, wheelSettings: nextSettings }));
+    engineRef.current?.updateWheelSettings(nextSettings);
+  };
+
+  const handleShiftUp = () => {
+    if (saveRef.current.wheelSettings.transmission === 'automatic') {
+      handleWheelSettingsChange({ ...saveRef.current.wheelSettings, transmission: 'sequential' });
+      showToast('Sıralı vitese geçildi');
+    }
+    engineRef.current?.shiftUp();
+  };
+
+  const handleShiftDown = () => {
+    if (saveRef.current.wheelSettings.transmission === 'automatic') {
+      handleWheelSettingsChange({ ...saveRef.current.wheelSettings, transmission: 'sequential' });
+      showToast('Sıralı vitese geçildi');
+    }
+    engineRef.current?.shiftDown();
+  };
+
+  const handleToggleTransmission = () => {
+    const order: WheelSettings['transmission'][] = ['automatic', 'sequential', 'h-shifter'];
+    const cur = saveRef.current.wheelSettings.transmission;
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    handleWheelSettingsChange({ ...saveRef.current.wheelSettings, transmission: next });
+    const labels: Record<WheelSettings['transmission'], string> = {
+      automatic: 'Otomatik Vites',
+      sequential: 'Sıralı Vites (Shift / Ctrl)',
+      'h-shifter': 'H-Vites (1-6 + X Alt/Üst + Z Geri)',
+    };
+    showToast(`Şanzıman: ${labels[next]}`);
+  };
+
+  const handleToggleRange = () => {
+    const isHigh = engineRef.current?.toggleRangeHigh() ?? false;
+    showToast(isHigh ? 'Üst Vites Grubu (7-12)' : 'Alt Vites Grubu (1-6)');
+  };
+
+  const handleOpenPhone = (tab: PhoneTab = 'yolgram') => {
+    setPhoneTab(callState.phase !== 'idle' ? 'calls' : tab);
+    openModal('phone');
+  };
+
+  const handleAddYolGramPost = (post: YolGramPost) => {
+    setYolGramPosts((prev) => [post, ...prev]);
+    // Also add new selfies right at the top of the Reels swipe feed!
+    setReels((prev) => [createReelFromPost(post), ...prev]);
+  };
+
+  const handleToggleReelLike = (reelId: string) => {
+    setReels((prev) =>
+      prev.map((r) =>
+        r.id === reelId
+          ? { ...r, likedByMe: !r.likedByMe, likes: Math.max(0, r.likes + (r.likedByMe ? -1 : 1)) }
+          : r
+      )
+    );
+  };
+
+  const handleToggleReelFollow = (reelId: string) => {
+    setReels((prev) =>
+      prev.map((r) => {
+        if (r.id !== reelId) return r;
+        const next = !r.followed;
+        showToast(next ? `${r.authorHandle} takip edildi` : `${r.authorHandle} takipten çıkıldı`);
+        return { ...r, followed: next };
+      })
+    );
+  };
+
+  const handleAddReelComment = (reelId: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setReels((prev) =>
+      prev.map((r) =>
+        r.id === reelId
+          ? {
+              ...r,
+              comments: [
+                ...r.comments,
+                {
+                  id: `rc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  author: driverNameRef.current,
+                  text: trimmed,
+                  createdAt: Date.now(),
+                },
+              ],
+            }
+          : r
+      )
+    );
+  };
+
+  const handleToggleLikePost = (postId: string) => {
+    setYolGramPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId
+          ? { ...p, likedByMe: !p.likedByMe, likes: Math.max(0, p.likes + (p.likedByMe ? -1 : 1)) }
+          : p
+      )
+    );
+  };
+
+  const handleAddCommentPost = (postId: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setYolGramPosts((prev) =>
+      prev.map((p) =>
+        p.id === postId
+          ? {
+              ...p,
+              comments: [
+                ...p.comments,
+                {
+                  id: `c-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  author: driverNameRef.current,
+                  text: trimmed,
+                  createdAt: Date.now(),
+                },
+              ],
+            }
+          : p
+      )
+    );
+  };
+
+  const handleDeletePost = (postId: string) => {
+    setYolGramPosts((prev) => prev.filter((p) => p.id !== postId));
+    showToast('Paylaşım silindi');
+  };
+
+  const handleQuickTimeOfDay = (timeOfDay: TimeOfDay) => {
+    handleWheelSettingsChange({ ...save.wheelSettings, timeOfDay });
+  };
+
+  const handleQuickWeather = (weather: WeatherType) => {
+    handleWheelSettingsChange({ ...save.wheelSettings, weather });
+    const names: Record<WeatherType, string> = {
+      clear: 'Açık Hava',
+      cloudy: 'Bulutlu',
+      rain: 'Yağmurlu · Silecek Açıldı',
+      storm: 'Fırtına · Dikkatli Sürün',
+      fog: 'Sisli · Farları Açık Tutun',
+    };
+    showToast(`Hava: ${names[weather]}`);
+  };
+
+  const handleCycleWeather = () => {
+    const order: WeatherType[] = ['clear', 'cloudy', 'rain', 'storm', 'fog'];
+    const cur = saveRef.current.wheelSettings.weather ?? 'clear';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    handleQuickWeather(next);
+  };
+
+  const handleCapturePhoto = () => {
+    engineRef.current?.captureScreenshot();
+    showToast('Ekran görüntüsü PNG olarak kaydedildi!');
+  };
+
+  const handleQuickUpscaleMode = (upscaleMode: UpscaleMode) => {
+    const preset = getUpscalePreset(upscaleMode);
+    handleWheelSettingsChange({
+      ...save.wheelSettings,
+      upscaleMode,
+      casSharpness: preset.defaultSharpness,
+    });
+  };
+
+  const handleAcceptJob = (job: FreightJob) => {
+    setActiveJob(job);
+    setModal('none');
+    setScreen('playing');
+    engineRef.current?.startJob(job);
+    engineRef.current?.setScreenState('playing');
+    showToast(`Görev başladı: ${job.cargoName}`);
+  };
+
+  const handleCancelJob = () => {
+    setActiveJob(null);
+    engineRef.current?.cancelJob();
+    showToast('Aktif sefer iptal edildi');
+  };
+
+  const handleToggleMute = () => {
+    setMuted((prev) => {
+      const next = !prev;
+      engineRef.current?.setMuted(next);
+      musicRef.current?.setMuted(next);
+      return next;
+    });
+  };
+
+  const handleSelectSpotify = (item: SpotifyEmbedItem | null) => {
+    setSpotifyItem(item);
+    setSpotifyCompact(false);
+    if (item) {
+      if (musicPlaying) {
+        musicRef.current?.pause();
+        setMusicPlaying(false);
+      }
+      showToast(`Spotify: ${item.title}`);
+    }
+  };
+
+  const handleSelectMusicGenre = (genre: Exclude<MusicGenreId, 'custom'>) => {
+    if (spotifyItem) setSpotifyItem(null);
+    setMusicGenre(genre);
+    setMusicPlaying(true);
+    musicRef.current?.playGenre(genre);
+    const st = MUSIC_STATIONS.find((s) => s.id === genre);
+    if (st) showToast(`Radyo: ${st.name}`);
+  };
+
+  const handleToggleMusicPlay = () => {
+    const next = musicRef.current?.togglePlay() ?? false;
+    if (next && spotifyItem) setSpotifyItem(null);
+    setMusicPlaying(next);
+  };
+
+  const handleMusicVolume = (vol: number) => {
+    setMusicVolume(vol);
+    musicRef.current?.setVolume(vol);
+  };
+
+  const handleMusicStep = (dir: -1 | 1) => {
+    if (musicGenre === 'custom' && customTracks.length > 0) {
+      const nextIdx = (activeCustomIdx + dir + customTracks.length) % customTracks.length;
+      setActiveCustomIdx(nextIdx);
+      setMusicPlaying(true);
+      musicRef.current?.playCustomTrack(nextIdx);
+      return;
+    }
+    const idx = MUSIC_STATIONS.findIndex((s) => s.id === musicGenre);
+    const nextIdx = (idx + dir + MUSIC_STATIONS.length) % MUSIC_STATIONS.length;
+    handleSelectMusicGenre(MUSIC_STATIONS[nextIdx].id);
+  };
+
+  const handleAddMusicFiles = (files: FileList) => {
+    const added: CustomTrack[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      if (!f.type.startsWith('audio/')) continue;
+      added.push({
+        id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        name: f.name.replace(/\.[^.]+$/, ''),
+        url: URL.createObjectURL(f),
+      });
+    }
+    if (!added.length) return;
+    setCustomTracks((prev) => {
+      const next = [...prev, ...added];
+      musicRef.current?.setCustomTracks(next);
+      return next;
+    });
+    const playIdx = customTracks.length;
+    setActiveCustomIdx(playIdx);
+    setMusicGenre('custom');
+    setMusicPlaying(true);
+    // Queue playback after state update via ref
+    window.setTimeout(() => musicRef.current?.playCustomTrack(playIdx), 0);
+    showToast(`${added.length} şarkı listeye eklendi`);
+  };
+
+  const handlePlayCustomTrack = (index: number) => {
+    setActiveCustomIdx(index);
+    setMusicGenre('custom');
+    setMusicPlaying(true);
+    musicRef.current?.setCustomTracks(customTracks);
+    musicRef.current?.playCustomTrack(index);
+  };
+
+  const handleRemoveCustomTrack = (id: string) => {
+    setCustomTracks((prev) => {
+      const target = prev.find((t) => t.id === id);
+      if (target) URL.revokeObjectURL(target.url);
+      const next = prev.filter((t) => t.id !== id);
+      musicRef.current?.setCustomTracks(next);
+      if (next.length === 0 && musicGenre === 'custom') {
+        handleSelectMusicGenre('turkish_pop');
+      }
+      return next;
+    });
+  };
+
+  const handleConnectMp = (roomCode: string, nextName: string) => {
+    const cleanName = nextName.trim().slice(0, 20) || 'Şoför';
+    setDriverName(cleanName);
+    driverNameRef.current = cleanName;
+    try {
+      localStorage.setItem('yolkaptan_driver_name', cleanName);
+    } catch {
+      // ignore storage errors
+    }
+    engineRef.current?.clearRemotePlayers();
+    const eng = engineRef.current;
+    if (eng && mpClientRef.current) {
+      mpClientRef.current.connect(roomCode, eng.getBroadcastState(cleanName));
+      showToast(`Konvoy odasına bağlanılıyor: ${roomCode}`);
+    }
+  };
+
+  const handleDisconnectMp = () => {
+    mpClientRef.current?.disconnect();
+    engineRef.current?.clearRemotePlayers();
+    showToast('Konvoy bağlantısı kesildi');
+  };
+
+  const handleCopyInviteLink = (roomCode: string) => {
+    const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomCode)}&autostart=1`;
+    navigator.clipboard?.writeText(url).then(
+      () => showToast('Davet linki panoya kopyalandı!'),
+      () => showToast(`Oda kodu: ${roomCode}`)
+    );
+  };
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#0d1014]">
+      {/* Isolated WebGL canvas mount point */}
+      <div
+        ref={canvasHostRef}
+        data-testid="game-canvas"
+        className="fixed inset-0 w-full h-full"
+      />
+
+      {/* Title Screen */}
+      {screen === 'title' && modal === 'none' && (
+        <TitleOverlay
+          money={save.money}
+          activeTruckName={activeTruckName}
+          completedJobs={save.completedJobs}
+          totalDistanceKm={save.totalDistanceKm}
+          ownedTruckCount={save.ownedTruckIds.length}
+          totalTruckCount={TRUCK_CATALOG.length}
+          jobCount={jobs.length}
+          onlineCount={remotePlayers.length + (mpStatus === 'connected' ? 1 : 0)}
+          mpConnected={mpStatus === 'connected'}
+          timeOfDay={save.wheelSettings.timeOfDay}
+          weather={save.wheelSettings.weather ?? 'clear'}
+          upscaleMode={save.wheelSettings.upscaleMode ?? 'quality'}
+          onStart={handleStart}
+          onOpenMap={() => openModal('map')}
+          onOpenJobs={() => openModal('jobs')}
+          onOpenGarage={() => openModal('garage')}
+          onOpenMultiplayer={() => openModal('multiplayer')}
+          onOpenSettings={() => openModal('settings')}
+          onOpenMusic={() => openModal('music')}
+          musicPlaying={musicPlaying}
+          onChangeTimeOfDay={handleQuickTimeOfDay}
+          onChangeWeather={handleQuickWeather}
+          onChangeUpscaleMode={handleQuickUpscaleMode}
+        />
+      )}
+
+      {/* Active Driving HUD */}
+      {screen === 'playing' && modal === 'none' && (
+        <>
+          <DrivingHud
+            hud={hud}
+            money={save.money}
+            activeTruckName={activeTruckName}
+            muted={muted}
+            onOpenJobs={() => openModal('jobs')}
+            onOpenGarage={() => openModal('garage')}
+            onOpenSettings={() => openModal('settings')}
+            onOpenMultiplayer={() => openModal('multiplayer')}
+            onOpenMap={() => openModal('map')}
+            onOpenMusic={() => openModal('music')}
+            onOpenPhone={() => handleOpenPhone('yolgram')}
+            hasIncomingCall={callState.phase === 'ringing'}
+            musicPlaying={musicPlaying}
+            onToggleTouch={() => setTouchEnabled((prev) => !prev)}
+            touchEnabled={touchEnabled}
+            onlineCount={remotePlayers.length + (mpStatus === 'connected' ? 1 : 0)}
+            mpConnected={mpStatus === 'connected'}
+            onCycleCamera={() => engineRef.current?.cycleCamera()}
+            onToggleMute={handleToggleMute}
+            onPause={() => {
+              setScreen('paused');
+              engineRef.current?.setScreenState('paused');
+            }}
+            onStationAction={handleStationAction}
+            onToggleWipers={() => engineRef.current?.toggleWipers()}
+            onToggleBeacons={() => engineRef.current?.toggleBeacons()}
+            onToggleRetarder={() => engineRef.current?.toggleRetarder()}
+            onCycleWeather={handleCycleWeather}
+            onCapturePhoto={handleCapturePhoto}
+            onShiftUp={handleShiftUp}
+            onShiftDown={handleShiftDown}
+            onToggleTransmission={handleToggleTransmission}
+            onToggleRange={handleToggleRange}
+            onToggleOnFoot={() => engineRef.current?.toggleOnFoot()}
+            onOpenCharacter={() => openModal('character')}
+            activeDestinationId={activeJob?.destinationCityId}
+            remotePlayers={remotePlayers}
+            wheelRotationDeg={save.wheelSettings.steeringRotationDeg}
+          />
+          {touchEnabled && (
+            <TouchControls
+              onChange={(partial) => engineRef.current?.setTouchInput(partial)}
+              onHorn={(active) => engineRef.current?.setHorn(active)}
+              onToggleLights={() => engineRef.current?.toggleHeadlights()}
+              onToggleHandbrake={() => engineRef.current?.toggleHandbrake()}
+              onCycleCamera={() => engineRef.current?.cycleCamera()}
+              onToggleOnFoot={() => engineRef.current?.toggleOnFoot()}
+              headlights={hud.headlights}
+              handbrake={hud.handbrake}
+              onFoot={hud.onFoot}
+              nearTruckToBoard={hud.nearTruckToBoard}
+            />
+          )}
+        </>
+      )}
+
+      {/* Pause Modal */}
+      {screen === 'paused' && modal === 'none' && (
+        <PauseModal
+          onResume={() => {
+            setScreen('playing');
+            engineRef.current?.setScreenState('playing');
+          }}
+          onOpenJobs={() => openModal('jobs')}
+          onOpenGarage={() => openModal('garage')}
+          onOpenCharacter={() => openModal('character')}
+          onOpenMultiplayer={() => openModal('multiplayer')}
+          onOpenSettings={() => openModal('settings')}
+          onOpenMusic={() => openModal('music')}
+          onResetRoad={() => {
+            engineRef.current?.resetTruckOnRoad();
+            setScreen('playing');
+            engineRef.current?.setScreenState('playing');
+          }}
+          onReturnTitle={() => {
+            setScreen('title');
+            engineRef.current?.setScreenState('title');
+          }}
+        />
+      )}
+
+      {/* Delivery Summary Modal */}
+      {screen === 'delivery' && deliverySummary && (
+        <DeliveryModal
+          summary={deliverySummary}
+          onNextJob={() => {
+            setDeliverySummary(null);
+            setScreen('playing');
+            setModal('jobs');
+            engineRef.current?.setScreenState('paused');
+          }}
+          onFreeDrive={() => {
+            setDeliverySummary(null);
+            setScreen('playing');
+            engineRef.current?.setScreenState('playing');
+          }}
+        />
+      )}
+
+      {/* Dealership & Garage Modal */}
+      {modal === 'garage' && (
+        <GarageModal
+          save={save}
+          onClose={closeModal}
+          onSelectTruck={handleSelectTruck}
+          onBuyTruck={handleBuyTruck}
+          onChangePaint={handleChangePaint}
+          onSelectLivery={handleSelectLivery}
+          onToggleAccessory={handleToggleAccessory}
+          onUpgradeEngine={handleUpgradeEngine}
+          onRepairRefuel={() => {
+            engineRef.current?.repairAndRefuel();
+            showToast('Bakım ve yakıt ikmali tamamlandı');
+          }}
+        />
+      )}
+
+      {/* Character / Driver Customization Modal */}
+      {modal === 'character' && (
+        <CharacterModal
+          appearance={save.driverAppearance ?? DEFAULT_DRIVER_APPEARANCE}
+          driverName={driverName}
+          onChangeAppearance={(next: DriverAppearance) => {
+            setSave((prev) => ({ ...prev, driverAppearance: next }));
+            engineRef.current?.setDriverAppearance(next);
+          }}
+          onChangeName={(nextName) => {
+            setDriverName(nextName);
+            try {
+              localStorage.setItem('yolkaptan_driver_name', nextName);
+            } catch {
+              // ignore storage errors
+            }
+          }}
+          onClose={closeModal}
+        />
+      )}
+
+      {/* Freight Jobs Market Modal */}
+      {modal === 'jobs' && (
+        <JobsModal
+          jobs={jobs}
+          activeJobId={activeJob?.id}
+          onAcceptJob={handleAcceptJob}
+          onCancelJob={handleCancelJob}
+          onClose={closeModal}
+        />
+      )}
+
+      {/* Steering Wheel & Controls Calibration Modal */}
+      {modal === 'settings' && (
+        <WheelSettingsModal
+          settings={save.wheelSettings}
+          liveInput={liveInput}
+          onChange={handleWheelSettingsChange}
+          onTestFfb={() => engineRef.current?.triggerFfbTest()}
+          onClose={closeModal}
+        />
+      )}
+
+      {/* Real-Time Multiplayer Convoy Modal */}
+      {modal === 'multiplayer' && (
+        <MultiplayerModal
+          status={mpStatus}
+          room={mpRoom}
+          driverName={driverName}
+          players={remotePlayers}
+          onConnect={handleConnectMp}
+          onDisconnect={handleDisconnectMp}
+          onCopyLink={handleCopyInviteLink}
+          onClose={closeModal}
+        />
+      )}
+
+      {/* Interactive Real Turkey Map Modal */}
+      {modal === 'map' && (
+        <MapModal
+          hud={hud}
+          activeDestinationId={activeJob?.destinationCityId}
+          remotePlayers={remotePlayers}
+          onFastTravel={handleFastTravel}
+          onClose={closeModal}
+        />
+      )}
+
+      {/* In-Game Multi-Genre Radio & Spotify Player Modal */}
+      {modal === 'music' && (
+        <MusicPlayerModal
+          isPlaying={musicPlaying}
+          activeGenre={musicGenre}
+          volume={musicVolume}
+          customTracks={customTracks}
+          activeCustomIdx={activeCustomIdx}
+          spotifyItem={spotifyItem}
+          onSelectSpotify={handleSelectSpotify}
+          onTogglePlay={handleToggleMusicPlay}
+          onSelectGenre={handleSelectMusicGenre}
+          onPrev={() => handleMusicStep(-1)}
+          onNext={() => handleMusicStep(1)}
+          onVolumeChange={handleMusicVolume}
+          onAddFiles={handleAddMusicFiles}
+          onPlayCustom={handlePlayCustomTrack}
+          onRemoveCustom={handleRemoveCustomTrack}
+          onClose={closeModal}
+        />
+      )}
+
+      {/* YolTelefon: Selfie Kamera, YolGram & Real WebRTC Audio/Video Calls */}
+      {modal === 'phone' && (
+        <YolPhoneModal
+          initialTab={phoneTab}
+          cityName={hud.nearestCityName}
+          truckName={activeTruckName}
+          driverName={driverName}
+          clockLabel={hud.clockLabel}
+          posts={yolGramPosts}
+          reels={reels}
+          remotePlayers={remotePlayers}
+          mpStatus={mpStatus}
+          mpRoom={mpRoom}
+          callState={callState}
+          onClose={closeModal}
+          onCaptureGameSelfie={(frontAngle) =>
+            engineRef.current?.captureSelfieDataUrl(frontAngle) ?? ''
+          }
+          onAddPost={handleAddYolGramPost}
+          onToggleLike={handleToggleLikePost}
+          onAddComment={handleAddCommentPost}
+          onDeletePost={handleDeletePost}
+          onToggleReelLike={handleToggleReelLike}
+          onToggleReelFollow={handleToggleReelFollow}
+          onAddReelComment={handleAddReelComment}
+          onOpenMultiplayer={() => openModal('multiplayer')}
+          onStartCall={(peerId, peerName, video) => {
+            void callRef.current?.startCall(peerId, peerName, video);
+          }}
+          onAcceptCall={(video) => {
+            void callRef.current?.acceptIncoming(video);
+          }}
+          onRejectCall={() => callRef.current?.rejectIncoming()}
+          onHangUp={() => callRef.current?.hangUp()}
+          onToggleMute={() => callRef.current?.toggleMute()}
+          onToggleCamera={() => callRef.current?.toggleCamera()}
+          onFlipCamera={() => {
+            void callRef.current?.flipCamera();
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {/* Floating Incoming Call Banner when phone is closed */}
+      {callState.phase === 'ringing' && modal !== 'phone' && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-emerald-400/60 bg-[#0d1520]/95 shadow-2xl backdrop-blur-md text-slate-100">
+          <div className="w-9 h-9 rounded-full bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center animate-pulse">
+            {callState.isVideo ? (
+              <Video className="w-4 h-4 text-emerald-300" />
+            ) : (
+              <Phone className="w-4 h-4 text-emerald-300" />
+            )}
+          </div>
+          <div className="min-w-0 pr-2">
+            <div className="text-xs font-bold text-emerald-300">
+              {callState.isVideo ? 'Gelen Görüntülü Arama' : 'Gelen Sesli Arama'}
+            </div>
+            <div className="text-xs text-slate-200 truncate max-w-[140px]">
+              {callState.peerName || 'Konvoy Sürücüsü'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void callRef.current?.acceptIncoming(false);
+              handleOpenPhone('calls');
+            }}
+            className="w-9 h-9 rounded-full bg-emerald-600 hover:bg-emerald-500 flex items-center justify-center cursor-pointer"
+            title="Sesli Yanıtla"
+            aria-label="Sesli Yanıtla"
+          >
+            <Phone className="w-4 h-4 text-white" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void callRef.current?.acceptIncoming(true);
+              handleOpenPhone('calls');
+            }}
+            className="w-9 h-9 rounded-full bg-sky-600 hover:bg-sky-500 flex items-center justify-center cursor-pointer"
+            title="Görüntülü Yanıtla"
+            aria-label="Görüntülü Yanıtla"
+          >
+            <Video className="w-4 h-4 text-white" />
+          </button>
+          <button
+            type="button"
+            onClick={() => callRef.current?.rejectIncoming()}
+            className="w-9 h-9 rounded-full bg-rose-600 hover:bg-rose-500 flex items-center justify-center cursor-pointer"
+            title="Reddet"
+            aria-label="Reddet"
+          >
+            <PhoneOff className="w-4 h-4 text-white" />
+          </button>
+        </div>
+      )}
+
+      {/* Persistent Spotify Embed Player (keeps playing smoothly while driving!) */}
+      {spotifyItem && (
+        <div className="fixed bottom-4 left-4 z-[25] w-[310px] sm:w-[340px] max-w-[calc(100vw-2rem)] rounded-xl border border-[#1ed760]/45 bg-[#0d121a] shadow-2xl overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#121923] border-b border-white/10">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-[#1ed760] shrink-0" />
+              <span className="text-[11px] font-semibold text-slate-100 truncate">
+                {spotifyItem.title}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSpotifyCompact((v) => !v)}
+                aria-label={spotifyCompact ? 'Genişlet' : 'Küçült'}
+                className="p-1 text-slate-300 hover:text-white cursor-pointer"
+              >
+                {spotifyCompact ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSpotifyItem(null)}
+                aria-label="Spotify Kapat"
+                className="p-1 text-slate-300 hover:text-rose-400 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+          <iframe
+            key={spotifyItem.embedUrl}
+            src={spotifyItem.embedUrl}
+            width="100%"
+            height={spotifyCompact ? 80 : 152}
+            allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+            loading="lazy"
+            title={spotifyItem.title}
+            className="block border-0 bg-[#121212]"
+          />
+        </div>
+      )}
+
+      <OfflineIndicator />
+
+      {/* Subtle transient notification toast */}
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-md bg-[#111827] border border-amber-400/50 text-amber-200 text-xs font-medium shadow-lg pointer-events-none whitespace-nowrap">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "YOLKAPTAN - 3D Tır Simülatörü",
+  "description": "Gerçekçi 3D tır simülasyonu. 6 farklı tır sınıfı, direksiyon seti kalibrasyonu, yük seferleri, kokpit kamerası ve Türkiye otoyol koridoru.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
