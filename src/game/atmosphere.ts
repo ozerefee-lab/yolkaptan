@@ -101,14 +101,17 @@ export class HighwayAtmosphere {
 
   private thunderTimer = 7;
   private lightningFlash = 0;
+  private isMobile = false;
+  private colorDirty = false;
 
   constructor(opts?: { mobile?: boolean; lowEnd?: boolean }) {
+    this.isMobile = Boolean(opts?.mobile || opts?.lowEnd);
     if (opts?.lowEnd) {
-      this.rainCount = 120;
-      this.puffCount = 32;
+      this.rainCount = 90;
+      this.puffCount = 20;
     } else if (opts?.mobile) {
-      this.rainCount = 220;
-      this.puffCount = 52;
+      this.rainCount = 120;
+      this.puffCount = 24;
     }
     this.group.name = 'highway-atmosphere';
     this.puffTex = createSoftPuffTexture();
@@ -175,20 +178,22 @@ export class HighwayAtmosphere {
     if (this.puffMesh.instanceColor) this.puffMesh.instanceColor.needsUpdate = true;
     this.group.add(this.puffMesh);
 
-    // 3. Drifting 3D Volumetric Cloud Deck
+    // 3. Drifting 3D Volumetric Cloud Deck (opaque & lighter on phones to eliminate alpha overdraw!)
+    const isMob = Boolean(opts?.mobile || opts?.lowEnd);
     const cloudMatMain = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.96,
       metalness: 0.0,
-      transparent: true,
-      opacity: 0.86,
+      transparent: !isMob,
+      opacity: isMob ? 1.0 : 0.86,
       fog: true,
     });
     this.cloudMats.push(cloudMatMain);
-    const puffSph = new THREE.SphereGeometry(1, 10, 8);
-    for (let i = 0; i < 24; i++) {
+    const puffSph = new THREE.SphereGeometry(1, isMob ? 6 : 10, isMob ? 4 : 8);
+    const cloudClusters = opts?.lowEnd ? 7 : isMob ? 10 : 24;
+    for (let i = 0; i < cloudClusters; i++) {
       const cluster = new THREE.Group();
-      const lobes = 5 + (i % 3);
+      const lobes = isMob ? 3 : 5 + (i % 3);
       for (let l = 0; l < lobes; l++) {
         const lobe = new THREE.Mesh(puffSph, cloudMatMain);
         const sx = 28 + ((i * 7 + l * 13) % 28);
@@ -215,13 +220,16 @@ export class HighwayAtmosphere {
     const wingGeo = new THREE.BoxGeometry(1.15, 0.08, 0.42);
     const birdBodyGeo = new THREE.BoxGeometry(0.24, 0.16, 0.65);
     const birdMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.78 });
-    const flockCenters = [
-      { x: 0, z: -20, alt: 46, r: 95 },
-      { x: 240, z: -80, alt: 58, r: 120 },
-      { x: -180, z: 60, alt: 52, r: 110 },
-    ];
+    const flockCenters = isMob
+      ? [{ x: 0, z: -20, alt: 46, r: 95 }]
+      : [
+          { x: 0, z: -20, alt: 46, r: 95 },
+          { x: 240, z: -80, alt: 58, r: 120 },
+          { x: -180, z: 60, alt: 52, r: 110 },
+        ];
+    const birdsPerFlock = isMob ? 4 : 6;
     for (const fc of flockCenters) {
-      for (let b = 0; b < 6; b++) {
+      for (let b = 0; b < birdsPerFlock; b++) {
         const bg = new THREE.Group();
         const body = new THREE.Mesh(birdBodyGeo, birdMat);
         bg.add(body);
@@ -283,7 +291,8 @@ export class HighwayAtmosphere {
     sizeEnd: number,
     maxLife: number
   ): void {
-    const p = this.puffs[this.puffCursor];
+    const idx = this.puffCursor;
+    const p = this.puffs[idx];
     this.puffCursor = (this.puffCursor + 1) % this.puffCount;
     p.active = true;
     p.life = 0;
@@ -297,6 +306,15 @@ export class HighwayAtmosphere {
     p.sizeStart = sizeStart;
     p.sizeEnd = sizeEnd;
     p.kind = kind;
+    if (kind === 'smoke') {
+      _pColor.setRGB(0.38, 0.4, 0.43);
+    } else if (kind === 'spray') {
+      _pColor.setRGB(0.76, 0.85, 0.94);
+    } else {
+      _pColor.setRGB(0.72, 0.61, 0.45);
+    }
+    this.puffMesh.setColorAt(idx, _pColor);
+    this.colorDirty = true;
   }
 
   public getLightningFlash(): number {
@@ -346,19 +364,19 @@ export class HighwayAtmosphere {
     const cloudMat = this.cloudMats[0];
     if (isStorm) {
       cloudMat.color.setHex(0x475569);
-      cloudMat.opacity = 0.94;
+      if (!this.isMobile) cloudMat.opacity = 0.94;
     } else if (weather === 'rain' || weather === 'cloudy') {
       cloudMat.color.setHex(timeOfDay === 'night' ? 0x263449 : 0xcbd5e1);
-      cloudMat.opacity = 0.9;
+      if (!this.isMobile) cloudMat.opacity = 0.9;
     } else if (timeOfDay === 'sunset') {
       cloudMat.color.setHex(0xffd2a1);
-      cloudMat.opacity = 0.82;
+      if (!this.isMobile) cloudMat.opacity = 0.82;
     } else if (timeOfDay === 'night') {
       cloudMat.color.setHex(0x1f2f4d);
-      cloudMat.opacity = 0.55;
+      if (!this.isMobile) cloudMat.opacity = 0.55;
     } else {
       cloudMat.color.setHex(0xf8fbff);
-      cloudMat.opacity = 0.84;
+      if (!this.isMobile) cloudMat.opacity = 0.84;
     }
 
     const cloudSpeedMult = isStorm ? 3.0 : isRain ? 1.8 : 1.0;
@@ -463,7 +481,7 @@ export class HighwayAtmosphere {
     const absSpd = Math.abs(speedMs);
 
     // 1. Warm diesel exhaust smoke behind cab
-    const smokeRate = 0.095 / (0.6 + throttle * 1.9);
+    const smokeRate = (this.isMobile ? 0.2 : 0.095) / (0.6 + throttle * 1.9);
     this.puffSpawnAccum += dt;
     if (this.puffSpawnAccum >= smokeRate) {
       this.puffSpawnAccum = 0;
@@ -556,19 +574,14 @@ export class HighwayAtmosphere {
       _dummy.scale.set(sz, sz, sz);
       _dummy.updateMatrix();
       this.puffMesh.setMatrixAt(i, _dummy.matrix);
-      if (p.kind === 'smoke') {
-        _pColor.setRGB(0.28 + frac * 0.35, 0.3 + frac * 0.34, 0.33 + frac * 0.33);
-      } else if (p.kind === 'spray') {
-        _pColor.setRGB(0.76, 0.85, 0.94);
-      } else {
-        _pColor.setRGB(0.72, 0.61, 0.45);
-      }
-      this.puffMesh.setColorAt(i, _pColor);
       dirty = true;
     }
     if (dirty) {
       this.puffMesh.instanceMatrix.needsUpdate = true;
-      if (this.puffMesh.instanceColor) this.puffMesh.instanceColor.needsUpdate = true;
+    }
+    if (this.colorDirty && this.puffMesh.instanceColor) {
+      this.puffMesh.instanceColor.needsUpdate = true;
+      this.colorDirty = false;
     }
   }
 

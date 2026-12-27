@@ -4,7 +4,17 @@ import type { DeliverySummary, FreightJob, LiveryId, SaveData, TruckAccessories 
 
 export const SAVE_STORAGE_KEY = 'yolkaptan_save_v1';
 
+export function isLikelyMobileDevice(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  return (
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (window.matchMedia?.('(pointer: coarse)').matches &&
+      Math.min(window.screen.width, window.screen.height) <= 900)
+  );
+}
+
 export function createDefaultSave(): SaveData {
+  const mobile = isLikelyMobileDevice();
   return {
     version: 1,
     money: 95000, // Enough to try buying the 2nd truck after 1 job or right away
@@ -27,7 +37,15 @@ export function createDefaultSave(): SaveData {
     },
     ownedLiveries: ['solid'],
     ownedAccessories: {},
-    wheelSettings: { ...DEFAULT_WHEEL_SETTINGS },
+    wheelSettings: mobile
+      ? {
+          ...DEFAULT_WHEEL_SETTINGS,
+          graphicsPreset: 'medium',
+          shadowQuality: 'off',
+          upscaleMode: 'balanced',
+          casSharpness: 0.25,
+        }
+      : { ...DEFAULT_WHEEL_SETTINGS },
     driverAppearance: { ...DEFAULT_DRIVER_APPEARANCE },
   };
 }

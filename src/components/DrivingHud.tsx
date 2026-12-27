@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   ChevronLeft,
@@ -100,7 +100,7 @@ const CAMERA_LABELS: Record<HudSnapshot['cameraMode'], string> = {
   orbit: 'Serbest',
 };
 
-export function DrivingHud({
+export const DrivingHud = memo(function DrivingHud({
   hud,
   money,
   activeTruckName,
@@ -141,6 +141,8 @@ export function DrivingHud({
   wheelRotationDeg = 900,
 }: DrivingHudProps) {
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mapBgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mapBgKeyRef = useRef<string>('');
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -166,7 +168,7 @@ export function DrivingHud({
     };
   }, [menuOpen]);
 
-  // Draw crisp live Turkey GPS minimap with all 9 branching highways + Dijkstra route
+  // Draw crisp live Turkey GPS minimap (static map & Dijkstra roads cached offscreen; per-tick only blits background + player chevron)
   useEffect(() => {
     const canvas = mapCanvasRef.current;
     if (!canvas) return;
@@ -175,11 +177,6 @@ export function DrivingHud({
 
     const w = canvas.width;
     const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
-
-    ctx.fillStyle = '#0c121b';
-    ctx.fillRect(0, 0, w, h);
-
     const worldW = WORLD_BOUNDS.maxX - WORLD_BOUNDS.minX;
     const worldH = WORLD_BOUNDS.maxZ - WORLD_BOUNDS.minZ;
     const pad = 16;
@@ -189,93 +186,112 @@ export function DrivingHud({
     const toX = (wx: number) => w * 0.5 + (wx - centerWX) * scale;
     const toY = (wz: number) => h * 0.5 + (wz - centerWZ) * scale;
 
-    // Subtle map grid
-    ctx.strokeStyle = 'rgba(255,255,255,0.05)';
-    ctx.lineWidth = 1;
-    for (let gx = 30; gx < w; gx += 35) {
-      ctx.beginPath();
-      ctx.moveTo(gx, 0);
-      ctx.lineTo(gx, h);
-      ctx.stroke();
-    }
-    for (let gy = 25; gy < h; gy += 30) {
-      ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.lineTo(w, gy);
-      ctx.stroke();
-    }
-
-    const activeRouteSegIds = new Set<string>();
-    if (activeDestinationId && hud.activeJob?.originId) {
-      const route = findRouteBetweenCities(hud.activeJob.originId, activeDestinationId);
-      route.segmentIds.forEach((id) => activeRouteSegIds.add(id));
-    }
-
-    // Draw all 9 branching inter-province highway corridors
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const seg of ROAD_SEGMENTS) {
-      const isRoute = activeRouteSegIds.has(seg.id);
-      ctx.strokeStyle = isRoute ? 'rgba(16,185,129,0.92)' : '#475569';
-      ctx.lineWidth = isRoute ? 3.8 : 2.6;
-      ctx.beginPath();
-      seg.samples.forEach((s, i) => {
-        const mx = toX(s.x);
-        const my = toY(s.z);
-        if (i === 0) ctx.moveTo(mx, my);
-        else ctx.lineTo(mx, my);
-      });
-      ctx.stroke();
-    }
-
-    // Fuel stations (amber diamond)
-    for (const fs of FUEL_STATIONS) {
-      const fx = toX(fs.pos.x);
-      const fy = toY(fs.pos.z);
-      ctx.fillStyle = '#f59e0b';
-      ctx.beginPath();
-      ctx.moveTo(fx, fy - 2.6);
-      ctx.lineTo(fx + 2.6, fy);
-      ctx.lineTo(fx, fy + 2.6);
-      ctx.lineTo(fx - 2.6, fy);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // Wash stations (cyan circle)
-    for (const ws of WASH_STATIONS) {
-      const wx = toX(ws.pos.x);
-      const wy = toY(ws.pos.z);
-      ctx.fillStyle = '#06b6d4';
-      ctx.beginPath();
-      ctx.arc(wx, wy, 2.3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Province nodes + compact labels
-    ctx.font = '600 8px "Plus Jakarta Sans", sans-serif';
-    ctx.textAlign = 'center';
-    for (const city of CITY_HUBS) {
-      const mx = toX(city.x);
-      const my = toY(city.z);
-      const isDest = activeDestinationId === city.id;
-
-      ctx.fillStyle = isDest ? '#10b981' : city.accentColor;
-      ctx.beginPath();
-      ctx.arc(mx, my, isDest ? 4.4 : 2.9, 0, Math.PI * 2);
-      ctx.fill();
-
-      if (isDest) {
-        ctx.strokeStyle = 'rgba(16,185,129,0.85)';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(mx, my, 7.5, 0, Math.PI * 2);
-        ctx.stroke();
+    const bgKey = `${w}x${h}:${hud.activeJob?.originId ?? ''}:${activeDestinationId ?? ''}`;
+    let bgCanvas = mapBgCanvasRef.current;
+    if (!bgCanvas || mapBgKeyRef.current !== bgKey) {
+      if (!bgCanvas) {
+        bgCanvas = document.createElement('canvas');
+        mapBgCanvasRef.current = bgCanvas;
       }
+      bgCanvas.width = w;
+      bgCanvas.height = h;
+      const bctx = bgCanvas.getContext('2d');
+      if (bctx) {
+        bctx.fillStyle = '#0c121b';
+        bctx.fillRect(0, 0, w, h);
 
-      ctx.fillStyle = isDest ? '#a7f3d0' : 'rgba(226,232,240,0.85)';
-      ctx.fillText(city.plateCode, mx, my - 5.5);
+        // Subtle map grid
+        bctx.strokeStyle = 'rgba(255,255,255,0.05)';
+        bctx.lineWidth = 1;
+        for (let gx = 30; gx < w; gx += 35) {
+          bctx.beginPath();
+          bctx.moveTo(gx, 0);
+          bctx.lineTo(gx, h);
+          bctx.stroke();
+        }
+        for (let gy = 25; gy < h; gy += 30) {
+          bctx.beginPath();
+          bctx.moveTo(0, gy);
+          bctx.lineTo(w, gy);
+          bctx.stroke();
+        }
+
+        const activeRouteSegIds = new Set<string>();
+        if (activeDestinationId && hud.activeJob?.originId) {
+          const route = findRouteBetweenCities(hud.activeJob.originId, activeDestinationId);
+          route.segmentIds.forEach((id) => activeRouteSegIds.add(id));
+        }
+
+        // Draw all 9 branching inter-province highway corridors
+        bctx.lineCap = 'round';
+        bctx.lineJoin = 'round';
+        for (const seg of ROAD_SEGMENTS) {
+          const isRoute = activeRouteSegIds.has(seg.id);
+          bctx.strokeStyle = isRoute ? 'rgba(16,185,129,0.92)' : '#475569';
+          bctx.lineWidth = isRoute ? 3.8 : 2.6;
+          bctx.beginPath();
+          seg.samples.forEach((s, i) => {
+            const mx = toX(s.x);
+            const my = toY(s.z);
+            if (i === 0) bctx.moveTo(mx, my);
+            else bctx.lineTo(mx, my);
+          });
+          bctx.stroke();
+        }
+
+        // Fuel stations (amber diamond)
+        for (const fs of FUEL_STATIONS) {
+          const fx = toX(fs.pos.x);
+          const fy = toY(fs.pos.z);
+          bctx.fillStyle = '#f59e0b';
+          bctx.beginPath();
+          bctx.moveTo(fx, fy - 2.6);
+          bctx.lineTo(fx + 2.6, fy);
+          bctx.lineTo(fx, fy + 2.6);
+          bctx.lineTo(fx - 2.6, fy);
+          bctx.closePath();
+          bctx.fill();
+        }
+
+        // Wash stations (cyan circle)
+        for (const ws of WASH_STATIONS) {
+          const wx = toX(ws.pos.x);
+          const wy = toY(ws.pos.z);
+          bctx.fillStyle = '#06b6d4';
+          bctx.beginPath();
+          bctx.arc(wx, wy, 2.3, 0, Math.PI * 2);
+          bctx.fill();
+        }
+
+        // Province nodes + compact labels
+        bctx.font = '600 8px "Plus Jakarta Sans", sans-serif';
+        bctx.textAlign = 'center';
+        for (const city of CITY_HUBS) {
+          const mx = toX(city.x);
+          const my = toY(city.z);
+          const isDest = activeDestinationId === city.id;
+
+          bctx.fillStyle = isDest ? '#10b981' : city.accentColor;
+          bctx.beginPath();
+          bctx.arc(mx, my, isDest ? 4.4 : 2.9, 0, Math.PI * 2);
+          bctx.fill();
+
+          if (isDest) {
+            bctx.strokeStyle = 'rgba(16,185,129,0.85)';
+            bctx.lineWidth = 1.6;
+            bctx.beginPath();
+            bctx.arc(mx, my, 7.5, 0, Math.PI * 2);
+            bctx.stroke();
+          }
+
+          bctx.fillStyle = isDest ? '#a7f3d0' : 'rgba(226,232,240,0.85)';
+          bctx.fillText(city.plateCode, mx, my - 5.5);
+        }
+        mapBgKeyRef.current = bgKey;
+      }
     }
+
+    ctx.drawImage(bgCanvas, 0, 0);
 
     // Remote convoy drivers on GPS minimap
     for (const rp of remotePlayers) {
@@ -530,9 +546,9 @@ export function DrivingHud({
                   setMenuOpen(false);
                   onOpenPhone();
                 }}
-                className={`relative flex items-center justify-center h-9 w-9 sm:h-10 sm:w-10 rounded-lg border cursor-pointer transition-colors shadow-md ${
+                className={`relative flex items-center justify-center h-9 w-9 sm:h-10 sm:w-10 rounded-lg border cursor-pointer shadow-md ${
                   hasIncomingCall
-                    ? 'bg-emerald-950 border-emerald-400 text-emerald-200 animate-pulse'
+                    ? 'bg-emerald-900 border-emerald-400 text-emerald-100'
                     : 'bg-[#0e131b]/92 hover:bg-[#1a2230] border-white/15 text-slate-100'
                 }`}
                 aria-label="YolTelefon (T)"
@@ -953,7 +969,7 @@ export function DrivingHud({
               {/* RPM Bar */}
               <div className="mt-1.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
                 <div
-                  className={`h-full transition-[width] duration-75 ${
+                  className={`h-full ${
                     rpmPct > 84 ? 'bg-rose-500' : rpmPct > 65 ? 'bg-amber-400' : 'bg-emerald-400'
                   }`}
                   style={{ width: `${rpmPct}%` }}
@@ -1078,4 +1094,4 @@ export function DrivingHud({
       </div>
     </div>
   );
-}
+});

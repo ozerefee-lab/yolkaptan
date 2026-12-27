@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { ChevronRight, Cloud, CloudFog, CloudLightning, CloudRain, Map as MapIcon, Moon, Music2, Package, Play, Sliders, Sun, Sunrise, Users, Warehouse } from 'lucide-react';
 import { UPSCALE_PRESETS } from '../game/casShader';
 import { formatMoneyTRY } from '../game/economy';
@@ -44,7 +45,7 @@ const WEATHER_CHOICES: Array<{ id: WeatherType; label: string; icon: typeof Sun 
   { id: 'fog', label: 'Sis', icon: CloudFog },
 ];
 
-export function TitleOverlay({
+export const TitleOverlay = memo(function TitleOverlay({
   money,
   activeTruckName,
   completedJobs,
@@ -426,4 +427,4 @@ export function TitleOverlay({
       </div>
     </div>
   );
-}
+});

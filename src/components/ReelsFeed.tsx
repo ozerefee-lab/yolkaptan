@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatCompactCount, type ReelItem, type ReelSceneKind } from '../game/reels';
+import { ReelsAudioEngine } from '../game/reelsAudio';
 
 interface ReelsFeedProps {
   reels: ReelItem[];
@@ -26,13 +27,13 @@ interface ReelsFeedProps {
   onOpenSelfie: () => void;
 }
 
-function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex: string }) {
+function ReelSceneBackdrop({ kind, accentHex, isActive }: { kind: ReelSceneKind; accentHex: string; isActive: boolean }) {
   if (kind === 'bosphorus-sunset') {
     return (
       <div className="absolute inset-0 overflow-hidden pointer-events-none">
         {/* Sun glowing over Bosphorus */}
         <div
-          className="absolute left-1/2 -translate-x-1/2 top-[22%] w-36 h-36 rounded-full reel-glow-anim"
+          className={`absolute left-1/2 -translate-x-1/2 top-[22%] w-36 h-36 rounded-full ${isActive ? 'reel-glow-anim' : ''}`}
           style={{
             background: 'radial-gradient(circle, #fde68a 0%, #f97316 48%, rgba(234,88,12,0) 75%)',
           }}
@@ -55,7 +56,7 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
           className="absolute inset-x-0 bottom-0 h-[34%] bg-slate-950/95"
           style={{ clipPath: 'polygon(30% 0%, 70% 0%, 100% 100%, 0% 100%)' }}
         >
-          <div className="reel-road-anim absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-6">
+          <div className={`${isActive ? 'reel-road-anim' : ''} absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-6`}>
             {Array.from({ length: 10 }).map((_, i) => (
               <span key={i} className="block w-1.5 h-8 rounded bg-amber-300/90" />
             ))}
@@ -76,10 +77,9 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
           {[48, 36, 26, 18, 12].map((w, i) => (
             <div
               key={i}
-              className="h-1.5 rounded-full bg-amber-200 reel-glow-anim"
+              className={`h-1.5 rounded-full bg-amber-200 ${isActive ? 'reel-glow-anim' : ''}`}
               style={{
                 width: `${w}px`,
-                boxShadow: '0 0 18px 4px rgba(251, 191, 36, 0.75)',
                 animationDelay: `${i * 0.16}s`,
               }}
             />
@@ -90,14 +90,14 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
           className="absolute inset-x-0 bottom-0 h-[42%] bg-slate-950"
           style={{ clipPath: 'polygon(36% 0%, 64% 0%, 100% 100%, 0% 100%)' }}
         >
-          <div className="reel-road-anim absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-6">
+          <div className={`${isActive ? 'reel-road-anim' : ''} absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-6`}>
             {Array.from({ length: 10 }).map((_, i) => (
               <span key={i} className="block w-1.5 h-8 rounded bg-sky-300/90" />
             ))}
           </div>
           {/* Twin headlight glow */}
-          <div className="absolute bottom-8 left-[28%] w-20 h-16 rounded-full bg-sky-300/25 blur-xl" />
-          <div className="absolute bottom-8 right-[28%] w-20 h-16 rounded-full bg-sky-300/25 blur-xl" />
+          <div className="absolute bottom-8 left-[28%] w-20 h-16 rounded-full bg-sky-300/20" />
+          <div className="absolute bottom-8 right-[28%] w-20 h-16 rounded-full bg-sky-300/20" />
         </div>
       </div>
     );
@@ -108,8 +108,8 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
       <div className="absolute inset-0 overflow-hidden pointer-events-none flex items-center justify-center">
         {/* Warm rest stop canopy glow */}
         <div
-          className="absolute top-[10%] inset-x-8 h-3 rounded-full reel-glow-anim"
-          style={{ backgroundColor: accentHex, boxShadow: `0 0 40px 10px ${accentHex}66` }}
+          className={`absolute top-[10%] inset-x-8 h-3 rounded-full ${isActive ? 'reel-glow-anim' : ''}`}
+          style={{ backgroundColor: accentHex }}
         />
         {/* Stylized Turkish tea glass (ince belli) + steam */}
         <div className="relative -mt-12 flex flex-col items-center">
@@ -117,7 +117,7 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
             {[0, 1, 2].map((i) => (
               <span
                 key={i}
-                className="block w-1.5 h-10 rounded-full bg-white/35 blur-[2px] reel-glow-anim"
+                className={`block w-1.5 h-10 rounded-full bg-white/30 ${isActive ? 'reel-glow-anim' : ''}`}
                 style={{ animationDelay: `${i * 0.3}s` }}
               />
             ))}
@@ -149,7 +149,7 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
         {Array.from({ length: 18 }).map((_, i) => (
           <span
             key={i}
-            className="absolute w-1 h-1 rounded-full bg-white/70 reel-glow-anim"
+            className={`absolute w-1 h-1 rounded-full bg-white/70 ${isActive ? 'reel-glow-anim' : ''}`}
             style={{
               left: `${(i * 37) % 94 + 3}%`,
               top: `${(i * 19) % 34 + 4}%`,
@@ -162,7 +162,7 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
           className="absolute inset-x-0 bottom-0 h-[56%] bg-slate-950/90"
           style={{ clipPath: 'polygon(40% 0%, 60% 0%, 100% 100%, 0% 100%)' }}
         >
-          <div className="reel-road-anim absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-6">
+          <div className={`${isActive ? 'reel-road-anim' : ''} absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-6`}>
             {Array.from({ length: 12 }).map((_, i) => (
               <span key={i} className="block w-1.5 h-8 rounded bg-violet-300/80" />
             ))}
@@ -179,9 +179,9 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
             className="absolute left-1/2 -translate-x-1/2 flex items-center gap-8"
             style={{ top: t.y, transform: `translateX(-50%) scale(${t.scale})` }}
           >
-            <span className="w-5 h-2 rounded bg-rose-500 shadow-[0_0_20px_6px_rgba(244,63,94,0.85)] reel-glow-anim" />
-            <span className="w-3 h-3 -mt-6 rounded-full bg-amber-400 shadow-[0_0_16px_4px_rgba(251,191,36,0.9)] reel-glow-anim" />
-            <span className="w-5 h-2 rounded bg-rose-500 shadow-[0_0_20px_6px_rgba(244,63,94,0.85)] reel-glow-anim" />
+            <span className={`w-5 h-2 rounded bg-rose-500 ${isActive ? 'reel-glow-anim' : ''}`} />
+            <span className={`w-3 h-3 -mt-6 rounded-full bg-amber-400 ${isActive ? 'reel-glow-anim' : ''}`} />
+            <span className={`w-5 h-2 rounded bg-rose-500 ${isActive ? 'reel-glow-anim' : ''}`} />
           </div>
         ))}
       </div>
@@ -196,7 +196,7 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
           className="absolute inset-x-0 top-[26%] bottom-[38%] bg-slate-950/80"
           style={{ clipPath: 'polygon(43% 0%, 57% 0%, 100% 100%, 0% 100%)' }}
         >
-          <div className="reel-road-anim absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-5">
+          <div className={`${isActive ? 'reel-road-anim' : ''} absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-5`}>
             {Array.from({ length: 10 }).map((_, i) => (
               <span key={i} className="block w-1.5 h-6 rounded bg-amber-300/80" />
             ))}
@@ -204,7 +204,7 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
         </div>
         {/* Dashboard cluster */}
         <div className="absolute inset-x-0 bottom-[18%] h-36 bg-[#070b12]/95 border-t border-slate-700/80 rounded-t-[48px] flex items-center justify-center gap-6 px-6">
-          <div className="w-20 h-20 rounded-full border-4 border-amber-400/70 flex flex-col items-center justify-center bg-black/60 shadow-[0_0_24px_rgba(251,191,36,0.2)]">
+          <div className="w-20 h-20 rounded-full border-4 border-amber-400/70 flex flex-col items-center justify-center bg-black/60">
             <span className="font-mono-num text-2xl font-bold text-amber-300 leading-none">88</span>
             <span className="text-[9px] text-slate-400 mt-0.5">km/s</span>
           </div>
@@ -222,7 +222,7 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
     <div className="absolute inset-0 overflow-hidden pointer-events-none">
       {/* Horizon sun/moon */}
       <div
-        className="absolute right-[18%] top-[18%] w-24 h-24 rounded-full reel-glow-anim"
+        className={`absolute right-[18%] top-[18%] w-24 h-24 rounded-full ${isActive ? 'reel-glow-anim' : ''}`}
         style={{
           background: `radial-gradient(circle, #fef3c7 0%, ${accentHex}aa 48%, transparent 74%)`,
         }}
@@ -240,7 +240,7 @@ function ReelSceneBackdrop({ kind, accentHex }: { kind: ReelSceneKind; accentHex
         className="absolute inset-x-0 bottom-0 h-[36%] bg-slate-950/95"
         style={{ clipPath: 'polygon(33% 0%, 67% 0%, 100% 100%, 0% 100%)' }}
       >
-        <div className="reel-road-anim absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-6">
+        <div className={`${isActive ? 'reel-road-anim' : ''} absolute left-1/2 -translate-x-1/2 -top-12 bottom-0 w-2 flex flex-col gap-6`}>
           {Array.from({ length: 10 }).map((_, i) => (
             <span key={i} className="block w-1.5 h-8 rounded" style={{ backgroundColor: accentHex }} />
           ))}
@@ -259,6 +259,7 @@ export function ReelsFeed({
   onOpenSelfie,
 }: ReelsFeedProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const audioRef = useRef<ReelsAudioEngine | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [muted, setMuted] = useState(false);
   const [commentReelId, setCommentReelId] = useState<string | null>(null);
@@ -267,12 +268,38 @@ export function ReelsFeed({
   const lastTapRef = useRef<{ id: string; time: number }>({ id: '', time: 0 });
 
   const activeReel = reels[activeIndex] ?? null;
+  const activeKind = activeReel?.sceneKind;
+
+  useEffect(() => {
+    const engine = new ReelsAudioEngine();
+    audioRef.current = engine;
+    const unlock = () => engine.unlock();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('touchstart', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchstart', unlock);
+      engine.dispose();
+      audioRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    audioRef.current?.setMuted(muted);
+  }, [muted]);
+
+  useEffect(() => {
+    if (!audioRef.current || !activeKind) return;
+    audioRef.current.unlock();
+    audioRef.current.playReel(activeKind);
+  }, [activeKind]);
 
   // Track which vertical snap card is active
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
     const onScroll = () => {
+      audioRef.current?.unlock();
       const h = el.clientHeight || 1;
       const idx = Math.max(0, Math.min(reels.length - 1, Math.round(el.scrollTop / h)));
       setActiveIndex(idx);
@@ -282,6 +309,7 @@ export function ReelsFeed({
   }, [reels.length]);
 
   const scrollToIndex = (nextIdx: number) => {
+    audioRef.current?.unlock();
     const el = scrollerRef.current;
     if (!el) return;
     const clamped = Math.max(0, Math.min(reels.length - 1, nextIdx));
@@ -289,9 +317,11 @@ export function ReelsFeed({
   };
 
   const handleStageTap = (reel: ReelItem) => {
+    audioRef.current?.unlock();
     const now = Date.now();
     if (lastTapRef.current.id === reel.id && now - lastTapRef.current.time < 300) {
       if (!reel.likedByMe) onToggleLike(reel.id);
+      audioRef.current?.playLikePop();
       setHeartBurstId(`${reel.id}-${now}`);
       setTimeout(() => {
         setHeartBurstId((cur) => (cur?.startsWith(reel.id) ? null : cur));
@@ -330,7 +360,7 @@ export function ReelsFeed({
                   className={`absolute inset-0 w-full h-full object-cover ${isActive ? 'reel-kenburns' : ''}`}
                 />
               ) : (
-                <ReelSceneBackdrop kind={reel.sceneKind} accentHex={reel.accentHex} />
+                <ReelSceneBackdrop kind={reel.sceneKind} accentHex={reel.accentHex} isActive={isActive} />
               )}
 
               {/* Legibility vignette overlays */}
@@ -338,7 +368,7 @@ export function ReelsFeed({
 
               {/* Top Reel pill row */}
               <div className="absolute top-3 inset-x-3 flex items-center justify-between pointer-events-none">
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/45 backdrop-blur-sm border border-white/15 text-[10px] font-semibold text-white">
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65 border border-white/15 text-[10px] font-semibold text-white">
                   <Truck className="w-3 h-3 text-amber-400" />
                   <span>{reel.truckTag}</span>
                 </div>
@@ -346,10 +376,11 @@ export function ReelsFeed({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
+                    audioRef.current?.unlock();
                     setMuted((m) => !m);
                   }}
                   aria-label={muted ? 'Sesi Aç' : 'Sesi Kapat'}
-                  className="pointer-events-auto w-7 h-7 rounded-full bg-black/45 backdrop-blur-sm border border-white/15 flex items-center justify-center text-white cursor-pointer"
+                  className="pointer-events-auto w-7 h-7 rounded-full bg-black/65 border border-white/15 flex items-center justify-center text-white cursor-pointer"
                 >
                   {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                 </button>
@@ -362,7 +393,7 @@ export function ReelsFeed({
                     {[0.1, 0.25, 0.05, 0.35, 0.18].map((delay, bi) => (
                       <span
                         key={bi}
-                        className={`block w-1 rounded-full bg-white ${muted ? 'h-1.5' : 'h-full reel-eq-bar'}`}
+                        className={`block w-1 rounded-full bg-white ${!muted && isActive ? 'h-full reel-eq-bar' : 'h-1.5'}`}
                         style={{ animationDelay: `${delay}s` }}
                       />
                     ))}
@@ -376,7 +407,7 @@ export function ReelsFeed({
               {/* Double-tap heart burst */}
               {showHeart && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
-                  <Heart className="w-24 h-24 fill-rose-500 text-rose-400 drop-shadow-[0_0_24px_rgba(244,63,94,0.85)] reel-heart-pop" />
+                  <Heart className="w-24 h-24 fill-rose-500 text-rose-400 reel-heart-pop" />
                 </div>
               )}
 
@@ -388,7 +419,11 @@ export function ReelsFeed({
                 {/* Avatar + quick follow */}
                 <button
                   type="button"
-                  onClick={() => onToggleFollow(reel.id)}
+                  onClick={() => {
+                    audioRef.current?.unlock();
+                    audioRef.current?.playPhoneTap();
+                    onToggleFollow(reel.id);
+                  }}
                   className="relative flex flex-col items-center cursor-pointer"
                   aria-label={reel.followed ? 'Takip Ediliyor' : 'Takip Et'}
                 >
@@ -410,11 +445,15 @@ export function ReelsFeed({
                 {/* Like */}
                 <button
                   type="button"
-                  onClick={() => onToggleLike(reel.id)}
+                  onClick={() => {
+                    audioRef.current?.unlock();
+                    audioRef.current?.playLikePop();
+                    onToggleLike(reel.id);
+                  }}
                   aria-label="Beğen"
                   className="flex flex-col items-center gap-0.5 cursor-pointer group"
                 >
-                  <span className="w-9 h-9 rounded-full bg-black/35 backdrop-blur-sm flex items-center justify-center group-active:scale-125 transition-transform">
+                  <span className="w-9 h-9 rounded-full bg-black/55 flex items-center justify-center group-active:scale-125 transition-transform">
                     <Heart
                       className={`w-5 h-5 ${
                         reel.likedByMe ? 'fill-rose-500 text-rose-500' : 'text-white'
@@ -429,11 +468,15 @@ export function ReelsFeed({
                 {/* Comments */}
                 <button
                   type="button"
-                  onClick={() => setCommentReelId(reel.id)}
+                  onClick={() => {
+                    audioRef.current?.unlock();
+                    audioRef.current?.playPhoneTap();
+                    setCommentReelId(reel.id);
+                  }}
                   aria-label="Yorumlar"
                   className="flex flex-col items-center gap-0.5 cursor-pointer"
                 >
-                  <span className="w-9 h-9 rounded-full bg-black/35 backdrop-blur-sm flex items-center justify-center">
+                  <span className="w-9 h-9 rounded-full bg-black/55 flex items-center justify-center">
                     <MessageCircle className="w-5 h-5 text-white" />
                   </span>
                   <span className="font-mono-num text-[10px] font-semibold text-white drop-shadow">
@@ -444,11 +487,15 @@ export function ReelsFeed({
                 {/* Share */}
                 <button
                   type="button"
-                  onClick={() => onShare(reel)}
+                  onClick={() => {
+                    audioRef.current?.unlock();
+                    audioRef.current?.playPhoneTap();
+                    onShare(reel);
+                  }}
                   aria-label="Paylaş"
                   className="flex flex-col items-center gap-0.5 cursor-pointer"
                 >
-                  <span className="w-9 h-9 rounded-full bg-black/35 backdrop-blur-sm flex items-center justify-center">
+                  <span className="w-9 h-9 rounded-full bg-black/55 flex items-center justify-center">
                     <Share2 className="w-4 h-4 text-white" />
                   </span>
                   <span className="text-[9px] font-semibold text-white/90 drop-shadow">Paylaş</span>
@@ -496,7 +543,7 @@ export function ReelsFeed({
               {/* Subtle progress bar along the bottom edge */}
               <div className="absolute inset-x-0 bottom-0 h-0.5 bg-white/20">
                 <div
-                  className="h-full bg-white transition-all duration-300"
+                  className="h-full bg-white"
                   style={{ width: isActive ? '62%' : '0%' }}
                 />
               </div>
@@ -528,7 +575,7 @@ export function ReelsFeed({
       </div>
 
       {/* Quick index indicator */}
-      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none px-2 py-0.5 rounded-full bg-black/40 backdrop-blur-sm text-[9px] font-mono-num text-white/85">
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none px-2 py-0.5 rounded-full bg-black/60 text-[9px] font-mono-num text-white/85">
         {activeIndex + 1} / {reels.length}
       </div>
 

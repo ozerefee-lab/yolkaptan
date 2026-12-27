@@ -365,10 +365,9 @@ export function MusicPlayerModal({
                     }}
                   >
                     <Disc3
-                      className={`w-6 h-6 ${isPlaying ? 'animate-spin' : ''}`}
+                      className="w-6 h-6"
                       style={{
                         color: currentStation?.accent ?? '#f59e0b',
-                        animationDuration: '3.2s',
                       }}
                     />
                   </div>

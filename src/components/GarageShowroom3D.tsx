@@ -159,7 +159,7 @@ export function GarageShowroom3D({
     const height = container.clientHeight || window.innerHeight;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl && !isLowEnd,
+      antialias: !isSoftwareGl && !isMobile,
       powerPreference: isMobile ? 'default' : 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -167,7 +167,8 @@ export function GarageShowroom3D({
     renderer.toneMappingExposure = 1.08;
     const dprCap = isLowEnd ? 1 : isMobile ? 1.25 : 2;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
-    renderer.shadowMap.enabled = !isLowEnd;
+    const enableShadows = !isSoftwareGl && !isMobile && !isLowEnd;
+    renderer.shadowMap.enabled = enableShadows;
     renderer.shadowMap.type = isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     renderer.setSize(width, height);
     container.appendChild(renderer.domElement);
@@ -191,9 +192,9 @@ export function GarageShowroom3D({
 
     const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.3);
     keyLight.position.set(10, 14, 11);
-    keyLight.castShadow = !isLowEnd;
-    if (!isLowEnd) {
-      const sSz = isMobile ? 512 : 1024;
+    keyLight.castShadow = enableShadows;
+    if (enableShadows) {
+      const sSz = 1024;
       keyLight.shadow.mapSize.set(sSz, sSz);
       keyLight.shadow.camera.left = -12;
       keyLight.shadow.camera.right = 12;
@@ -246,7 +247,7 @@ export function GarageShowroom3D({
     // Main Showroom Floor
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(46, 38), floorMat);
     floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
+    floor.receiveShadow = enableShadows;
     scene.add(floor);
 
     // Amber safety ring painted around turntable perimeter
@@ -261,15 +262,15 @@ export function GarageShowroom3D({
     // Central raised rotating turntable platform
     const turntableGroup = new THREE.Group();
     const deck = new THREE.Mesh(
-      new THREE.CylinderGeometry(5.4, 5.6, 0.22, 64),
+      new THREE.CylinderGeometry(5.4, 5.6, 0.22, isMobile ? 36 : 64),
       new THREE.MeshStandardMaterial({ color: 0x2c3442, roughness: 0.36, metalness: 0.32 })
     );
     deck.position.y = 0.11;
-    deck.receiveShadow = true;
+    deck.receiveShadow = enableShadows;
     turntableGroup.add(deck);
 
     const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(5.45, 0.06, 10, 64),
+      new THREE.TorusGeometry(5.45, 0.06, 8, isMobile ? 36 : 64),
       new THREE.MeshStandardMaterial({ color: 0xd97706, emissive: 0xf59e0b, emissiveIntensity: 0.55, roughness: 0.3, metalness: 0.4 })
     );
     rim.rotation.x = Math.PI / 2;
@@ -277,10 +278,11 @@ export function GarageShowroom3D({
     turntableGroup.add(rim);
 
     // Soft contact shadow directly underneath the turntable truck
+    const contactShadowTex = createContactShadowTexture();
     const contactShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(5.2, 9.6),
       new THREE.MeshBasicMaterial({
-        map: createContactShadowTexture(),
+        map: contactShadowTex,
         transparent: true,
         depthWrite: false,
         opacity: 0.62,
@@ -349,7 +351,10 @@ export function GarageShowroom3D({
     });
 
     // Workshop props: red rolling tool cabinet, stacked spare tires, blue oil drums
-    const toolChest = new THREE.Mesh(new RoundedBoxGeometry(2.2, 1.45, 0.9, 2, 0.05), redToolMat);
+    const toolChest = new THREE.Mesh(
+      isMobile ? new THREE.BoxGeometry(2.2, 1.45, 0.9) : new RoundedBoxGeometry(2.2, 1.45, 0.9, 2, 0.05),
+      redToolMat
+    );
     toolChest.position.set(-6.5, 0.72, -12.2);
     scene.add(toolChest);
     const toolTop = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.1, 0.96), steelMat);
@@ -367,17 +372,22 @@ export function GarageShowroom3D({
       scene.add(drum);
     });
 
-    // Background showroom display bays with 4 real 3D parked dealership trucks!
+    // Background showroom display bays with real 3D parked dealership trucks (lightweight & no interior)
     const bgTrucks: THREE.Group[] = [];
-    const bgConfigs = [
+    const bgRigs: BuiltTruckRig[] = [];
+    const allBgConfigs = [
       { spec: TRUCK_CATALOG[1], x: -12.2, z: -6.8, rot: 0.48 },
       { spec: TRUCK_CATALOG[3], x: 12.2, z: -6.8, rot: -0.48 },
       { spec: TRUCK_CATALOG[6] ?? TRUCK_CATALOG[2], x: -13.6, z: 2.8, rot: 1.05 },
       { spec: TRUCK_CATALOG[7] ?? TRUCK_CATALOG[4], x: 13.6, z: 2.8, rot: -1.05 },
     ];
+    const bgConfigs = isMobile ? allBgConfigs.slice(0, 2) : allBgConfigs;
     for (const cfg of bgConfigs) {
       if (!cfg.spec) continue;
-      const rig = buildTruckRig(cfg.spec, cfg.spec.defaultColor);
+      const rig = buildTruckRig(cfg.spec, cfg.spec.defaultColor, {
+        lightweight: true,
+        skipInterior: true,
+      });
       rig.applyDirt(0, cfg.spec.defaultColor, 'solid');
       rig.root.position.set(cfg.x, 0, cfg.z);
       rig.root.rotation.y = cfg.rot;
@@ -385,6 +395,7 @@ export function GarageShowroom3D({
       for (const m of rig.headlightMeshes) m.emissiveIntensity = 0.85;
       scene.add(rig.root);
       bgTrucks.push(rig.root);
+      bgRigs.push(rig);
     }
 
     // Orbit camera state (drag/touch to inspect truck 360°, wheel to zoom)
@@ -486,8 +497,12 @@ export function GarageShowroom3D({
       if (!st.activeRig || st.activeTruckId !== spec.id) {
         if (st.activeRig) {
           turntableGroup.remove(st.activeRig.root);
+          st.activeRig.dispose();
         }
-        const rig = buildTruckRig(spec, pHex);
+        const rig = buildTruckRig(spec, pHex, {
+          lightweight: isMobile,
+          skipInterior: isMobile,
+        });
         rig.root.position.set(0, 0.22, 0);
         turntableGroup.add(rig.root);
         st.activeRig = rig;
@@ -610,6 +625,9 @@ export function GarageShowroom3D({
       window.removeEventListener('pointerup', onPointerUp);
       dom.removeEventListener('wheel', onWheel);
       window.removeEventListener('resize', onResize);
+      internalsRef.current?.activeRig?.dispose();
+      bgRigs.forEach((rig) => rig.dispose());
+      contactShadowTex.dispose();
       envRT.dispose();
       floorTex.dispose();
       signTex.dispose();

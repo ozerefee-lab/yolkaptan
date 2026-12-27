@@ -65,7 +65,7 @@ function SwatchRow({
               aria-label={`${label}: ${s.label}`}
               className={`w-7 h-7 rounded-full border-2 flex items-center justify-center cursor-pointer transition-transform ${
                 active
-                  ? 'border-amber-400 scale-110 shadow-[0_0_10px_rgba(251,191,36,0.45)]'
+                  ? 'border-amber-400 scale-110 ring-2 ring-amber-400/50'
                   : 'border-white/20 hover:border-white/50'
               }`}
               style={{ backgroundColor: s.hex }}
@@ -107,7 +107,7 @@ export function CharacterModal({
       role="dialog"
       aria-modal="true"
       aria-label="Şoför Özelleştirme"
-      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5 bg-black/70 backdrop-blur-sm text-slate-100"
+      className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5 bg-black/75 text-slate-100"
     >
       <div className="relative w-full max-w-[920px] h-[min(92vh,670px)] rounded-2xl border border-white/15 bg-[#0d121b] shadow-2xl overflow-hidden flex flex-col">
         {/* Top Header */}

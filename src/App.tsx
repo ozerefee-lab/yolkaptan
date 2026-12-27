@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CharacterModal } from './components/CharacterModal';
 import { DrivingHud } from './components/DrivingHud';
 import { GarageModal } from './components/GarageModal';
@@ -66,6 +66,7 @@ import type {
   RemotePlayerState,
   SaveData,
   TimeOfDay,
+  TouchInputState,
   TruckAccessories,
   UpscaleMode,
   WeatherType,
@@ -155,8 +156,10 @@ export default function App() {
   });
   const [modal, setModal] = useState<ModalType>('none');
   useEffect(() => {
-    engineRef.current?.setRenderSuspended(modal === 'garage');
-  }, [modal]);
+    engineRef.current?.setRenderSuspended(
+      modal !== 'none' || screen === 'paused' || screen === 'delivery'
+    );
+  }, [modal, screen]);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [liveInput, setLiveInput] = useState<LiveInputState>(INITIAL_LIVE_INPUT);
   const [muted, setMuted] = useState(false);
@@ -230,9 +233,13 @@ export default function App() {
   const hudRef = useRef(hud);
   hudRef.current = hud;
 
-  const toastTimerRef = useRef<number | null>(null);
+  const callStateRef = useRef(callState);
+  callStateRef.current = callState;
 
-  const showToast = (msg: string) => {
+  const toastTimerRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -241,7 +248,7 @@ export default function App() {
       toastTimerRef.current = null;
       setToast((prev) => (prev === msg ? null : prev));
     }, 2600);
-  };
+  }, []);
 
   const customTracksRef = useRef<CustomTrack[]>(customTracks);
   customTracksRef.current = customTracks;
@@ -259,10 +266,37 @@ export default function App() {
     };
   }, []);
 
-  // Persist save state cleanly on changes
+  // Debounce localStorage persistence so rapid slider/color changes never stall frames
   useEffect(() => {
-    persistSaveData(save);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      persistSaveData(saveRef.current);
+    }, 250);
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
   }, [save]);
+
+  useEffect(() => {
+    const flushSave = () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      persistSaveData(saveRef.current);
+    };
+    window.addEventListener('pagehide', flushSave);
+    return () => {
+      window.removeEventListener('pagehide', flushSave);
+      flushSave();
+    };
+  }, []);
 
   // Keep engine's 3D playable driver synced with saved appearance
   useEffect(() => {
@@ -484,27 +518,27 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [screen, modal]);
 
-  const handleStart = () => {
+  const handleStart = useCallback(() => {
     (document.activeElement as HTMLElement | null)?.blur?.();
     setModal('none');
     setScreen('playing');
     engineRef.current?.setScreenState('playing');
-  };
+  }, []);
 
-  const openModal = (nextModal: ModalType) => {
+  const openModal = useCallback((nextModal: ModalType) => {
     (document.activeElement as HTMLElement | null)?.blur?.();
     setModal(nextModal);
-    if (screen === 'playing') {
+    if (screenRef.current === 'playing') {
       engineRef.current?.setScreenState('paused');
     }
-  };
+  }, []);
 
-  const closeModal = () => {
+  const closeModal = useCallback(() => {
     setModal('none');
-    if (screen === 'playing') {
+    if (screenRef.current === 'playing') {
       engineRef.current?.setScreenState('playing');
     }
-  };
+  }, []);
 
   const handleFastTravel = (cityId: string) => {
     const city = getCityById(cityId);
@@ -523,10 +557,10 @@ export default function App() {
     });
   };
 
-  const commitSave = (nextSave: SaveData) => {
+  const commitSave = useCallback((nextSave: SaveData) => {
     saveRef.current = nextSave;
     setSave(nextSave);
-  };
+  }, []);
 
   const handleSelectTruck = (truckId: string) => {
     const cur = saveRef.current;
@@ -594,7 +628,7 @@ export default function App() {
     showToast(`${item?.label ?? 'Aksesuar'} ${res.enabled ? 'takıldı' : 'çıkarıldı'}`);
   };
 
-  const handleStationAction = () => {
+  const handleStationAction = useCallback(() => {
     const station = hudRef.current.nearStation;
     if (!station) return;
     if (station.cost <= 0) {
@@ -613,7 +647,7 @@ export default function App() {
       engineRef.current?.completeWash();
       showToast(`Tır yıkandı ve parlatıldı (-${formatMoneyTRY(station.cost)})`);
     }
-  };
+  }, [commitSave, showToast]);
 
   const handleUpgradeEngine = (truckId: string, targetTier: number) => {
     const res = upgradeTruckEngine(saveRef.current, truckId, targetTier);
@@ -625,28 +659,32 @@ export default function App() {
     showToast('Motor güçlendirmesi tamamlandı!');
   };
 
-  const handleWheelSettingsChange = (nextSettings: WheelSettings) => {
-    setSave((prev) => ({ ...prev, wheelSettings: nextSettings }));
+  const handleWheelSettingsChange = useCallback((nextSettings: WheelSettings) => {
+    setSave((prev) => {
+      const next = { ...prev, wheelSettings: nextSettings };
+      saveRef.current = next;
+      return next;
+    });
     engineRef.current?.updateWheelSettings(nextSettings);
-  };
+  }, []);
 
-  const handleShiftUp = () => {
+  const handleShiftUp = useCallback(() => {
     if (saveRef.current.wheelSettings.transmission === 'automatic') {
       handleWheelSettingsChange({ ...saveRef.current.wheelSettings, transmission: 'sequential' });
       showToast('Sıralı vitese geçildi');
     }
     engineRef.current?.shiftUp();
-  };
+  }, [handleWheelSettingsChange, showToast]);
 
-  const handleShiftDown = () => {
+  const handleShiftDown = useCallback(() => {
     if (saveRef.current.wheelSettings.transmission === 'automatic') {
       handleWheelSettingsChange({ ...saveRef.current.wheelSettings, transmission: 'sequential' });
       showToast('Sıralı vitese geçildi');
     }
     engineRef.current?.shiftDown();
-  };
+  }, [handleWheelSettingsChange, showToast]);
 
-  const handleToggleTransmission = () => {
+  const handleToggleTransmission = useCallback(() => {
     const order: WheelSettings['transmission'][] = ['automatic', 'sequential', 'h-shifter'];
     const cur = saveRef.current.wheelSettings.transmission;
     const next = order[(order.indexOf(cur) + 1) % order.length];
@@ -657,17 +695,17 @@ export default function App() {
       'h-shifter': 'H-Vites (1-6 + X Alt/Üst + Z Geri)',
     };
     showToast(`Şanzıman: ${labels[next]}`);
-  };
+  }, [handleWheelSettingsChange, showToast]);
 
-  const handleToggleRange = () => {
+  const handleToggleRange = useCallback(() => {
     const isHigh = engineRef.current?.toggleRangeHigh() ?? false;
     showToast(isHigh ? 'Üst Vites Grubu (7-12)' : 'Alt Vites Grubu (1-6)');
-  };
+  }, [showToast]);
 
-  const handleOpenPhone = (tab: PhoneTab = 'yolgram') => {
-    setPhoneTab(callState.phase !== 'idle' ? 'calls' : tab);
+  const handleOpenPhone = useCallback((tab: PhoneTab = 'yolgram') => {
+    setPhoneTab(callStateRef.current.phase !== 'idle' ? 'calls' : tab);
     openModal('phone');
-  };
+  }, [openModal]);
 
   const handleAddYolGramPost = (post: YolGramPost) => {
     setYolGramPosts((prev) => [post, ...prev]);
@@ -757,12 +795,12 @@ export default function App() {
     showToast('Paylaşım silindi');
   };
 
-  const handleQuickTimeOfDay = (timeOfDay: TimeOfDay) => {
-    handleWheelSettingsChange({ ...save.wheelSettings, timeOfDay });
-  };
+  const handleQuickTimeOfDay = useCallback((timeOfDay: TimeOfDay) => {
+    handleWheelSettingsChange({ ...saveRef.current.wheelSettings, timeOfDay });
+  }, [handleWheelSettingsChange]);
 
-  const handleQuickWeather = (weather: WeatherType) => {
-    handleWheelSettingsChange({ ...save.wheelSettings, weather });
+  const handleQuickWeather = useCallback((weather: WeatherType) => {
+    handleWheelSettingsChange({ ...saveRef.current.wheelSettings, weather });
     const names: Record<WeatherType, string> = {
       clear: 'Açık Hava',
       cloudy: 'Bulutlu',
@@ -771,28 +809,32 @@ export default function App() {
       fog: 'Sisli · Farları Açık Tutun',
     };
     showToast(`Hava: ${names[weather]}`);
-  };
+  }, [handleWheelSettingsChange, showToast]);
 
-  const handleCycleWeather = () => {
+  const handleCycleWeather = useCallback(() => {
     const order: WeatherType[] = ['clear', 'cloudy', 'rain', 'storm', 'fog'];
     const cur = saveRef.current.wheelSettings.weather ?? 'clear';
     const next = order[(order.indexOf(cur) + 1) % order.length];
     handleQuickWeather(next);
-  };
+  }, [handleQuickWeather]);
 
-  const handleCapturePhoto = () => {
+  const handleCapturePhoto = useCallback(() => {
     engineRef.current?.captureScreenshot();
     showToast('Ekran görüntüsü PNG olarak kaydedildi!');
-  };
+  }, [showToast]);
 
-  const handleQuickUpscaleMode = (upscaleMode: UpscaleMode) => {
+  const handleTouchChange = useCallback((partial: Partial<TouchInputState>) => {
+    engineRef.current?.setTouchInput(partial);
+  }, []);
+
+  const handleQuickUpscaleMode = useCallback((upscaleMode: UpscaleMode) => {
     const preset = getUpscalePreset(upscaleMode);
     handleWheelSettingsChange({
-      ...save.wheelSettings,
+      ...saveRef.current.wheelSettings,
       upscaleMode,
       casSharpness: preset.defaultSharpness,
     });
-  };
+  }, [handleWheelSettingsChange]);
 
   const handleAcceptJob = (job: FreightJob) => {
     setActiveJob(job);
@@ -809,14 +851,36 @@ export default function App() {
     showToast('Aktif sefer iptal edildi');
   };
 
-  const handleToggleMute = () => {
+  const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
       const next = !prev;
       engineRef.current?.setMuted(next);
       musicRef.current?.setMuted(next);
       return next;
     });
-  };
+  }, []);
+
+  const handleOpenMap = useCallback(() => openModal('map'), [openModal]);
+  const handleOpenJobs = useCallback(() => openModal('jobs'), [openModal]);
+  const handleOpenGarage = useCallback(() => openModal('garage'), [openModal]);
+  const handleOpenMultiplayer = useCallback(() => openModal('multiplayer'), [openModal]);
+  const handleOpenSettings = useCallback(() => openModal('settings'), [openModal]);
+  const handleOpenMusic = useCallback(() => openModal('music'), [openModal]);
+  const handleOpenCharacter = useCallback(() => openModal('character'), [openModal]);
+  const handleOpenDefaultPhone = useCallback(() => handleOpenPhone('yolgram'), [handleOpenPhone]);
+  const handleToggleTouch = useCallback(() => setTouchEnabled((prev) => !prev), []);
+  const handleCycleCamera = useCallback(() => engineRef.current?.cycleCamera(), []);
+  const handlePause = useCallback(() => {
+    setScreen('paused');
+    engineRef.current?.setScreenState('paused');
+  }, []);
+  const handleToggleWipers = useCallback(() => engineRef.current?.toggleWipers(), []);
+  const handleToggleBeacons = useCallback(() => engineRef.current?.toggleBeacons(), []);
+  const handleToggleRetarder = useCallback(() => engineRef.current?.toggleRetarder(), []);
+  const handleToggleOnFoot = useCallback(() => engineRef.current?.toggleOnFoot(), []);
+  const handleHorn = useCallback((active: boolean) => engineRef.current?.setHorn(active), []);
+  const handleToggleLights = useCallback(() => engineRef.current?.toggleHeadlights(), []);
+  const handleToggleHandbrake = useCallback(() => engineRef.current?.toggleHandbrake(), []);
 
   const handleSelectSpotify = (item: SpotifyEmbedItem | null) => {
     setSpotifyItem(item);
@@ -966,12 +1030,12 @@ export default function App() {
           weather={save.wheelSettings.weather ?? 'clear'}
           upscaleMode={save.wheelSettings.upscaleMode ?? 'quality'}
           onStart={handleStart}
-          onOpenMap={() => openModal('map')}
-          onOpenJobs={() => openModal('jobs')}
-          onOpenGarage={() => openModal('garage')}
-          onOpenMultiplayer={() => openModal('multiplayer')}
-          onOpenSettings={() => openModal('settings')}
-          onOpenMusic={() => openModal('music')}
+          onOpenMap={handleOpenMap}
+          onOpenJobs={handleOpenJobs}
+          onOpenGarage={handleOpenGarage}
+          onOpenMultiplayer={handleOpenMultiplayer}
+          onOpenSettings={handleOpenSettings}
+          onOpenMusic={handleOpenMusic}
           musicPlaying={musicPlaying}
           onChangeTimeOfDay={handleQuickTimeOfDay}
           onChangeWeather={handleQuickWeather}
@@ -987,47 +1051,44 @@ export default function App() {
             money={save.money}
             activeTruckName={activeTruckName}
             muted={muted}
-            onOpenJobs={() => openModal('jobs')}
-            onOpenGarage={() => openModal('garage')}
-            onOpenSettings={() => openModal('settings')}
-            onOpenMultiplayer={() => openModal('multiplayer')}
-            onOpenMap={() => openModal('map')}
-            onOpenMusic={() => openModal('music')}
-            onOpenPhone={() => handleOpenPhone('yolgram')}
+            onOpenJobs={handleOpenJobs}
+            onOpenGarage={handleOpenGarage}
+            onOpenSettings={handleOpenSettings}
+            onOpenMultiplayer={handleOpenMultiplayer}
+            onOpenMap={handleOpenMap}
+            onOpenMusic={handleOpenMusic}
+            onOpenPhone={handleOpenDefaultPhone}
             hasIncomingCall={callState.phase === 'ringing'}
             musicPlaying={musicPlaying}
-            onToggleTouch={() => setTouchEnabled((prev) => !prev)}
+            onToggleTouch={handleToggleTouch}
             touchEnabled={touchEnabled}
             onlineCount={remotePlayers.length + (mpStatus === 'connected' ? 1 : 0)}
             mpConnected={mpStatus === 'connected'}
-            onCycleCamera={() => engineRef.current?.cycleCamera()}
+            onCycleCamera={handleCycleCamera}
             onToggleMute={handleToggleMute}
-            onPause={() => {
-              setScreen('paused');
-              engineRef.current?.setScreenState('paused');
-            }}
+            onPause={handlePause}
             onStationAction={handleStationAction}
-            onToggleWipers={() => engineRef.current?.toggleWipers()}
-            onToggleBeacons={() => engineRef.current?.toggleBeacons()}
-            onToggleRetarder={() => engineRef.current?.toggleRetarder()}
+            onToggleWipers={handleToggleWipers}
+            onToggleBeacons={handleToggleBeacons}
+            onToggleRetarder={handleToggleRetarder}
             onCycleWeather={handleCycleWeather}
             onCapturePhoto={handleCapturePhoto}
             onShiftUp={handleShiftUp}
             onShiftDown={handleShiftDown}
             onToggleTransmission={handleToggleTransmission}
             onToggleRange={handleToggleRange}
-            onToggleOnFoot={() => engineRef.current?.toggleOnFoot()}
-            onOpenCharacter={() => openModal('character')}
-            onHorn={(active) => engineRef.current?.setHorn(active)}
-            onToggleLights={() => engineRef.current?.toggleHeadlights()}
-            onToggleHandbrake={() => engineRef.current?.toggleHandbrake()}
+            onToggleOnFoot={handleToggleOnFoot}
+            onOpenCharacter={handleOpenCharacter}
+            onHorn={handleHorn}
+            onToggleLights={handleToggleLights}
+            onToggleHandbrake={handleToggleHandbrake}
             activeDestinationId={activeJob?.destinationCityId}
             remotePlayers={remotePlayers}
             wheelRotationDeg={save.wheelSettings.steeringRotationDeg}
           />
           {touchEnabled && (
             <TouchControls
-              onChange={(partial) => engineRef.current?.setTouchInput(partial)}
+              onChange={handleTouchChange}
               onFoot={hud.onFoot}
             />
           )}
@@ -1230,8 +1291,8 @@ export default function App() {
 
       {/* Floating Incoming Call Banner when phone is closed */}
       {callState.phase === 'ringing' && modal !== 'phone' && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-emerald-400/60 bg-[#0d1520]/95 shadow-2xl backdrop-blur-md text-slate-100">
-          <div className="w-9 h-9 rounded-full bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center animate-pulse">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[45] flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-emerald-400/60 bg-[#0d1520]/95 shadow-2xl text-slate-100">
+          <div className="w-9 h-9 rounded-full bg-emerald-500/20 border border-emerald-400/50 flex items-center justify-center">
             {callState.isVideo ? (
               <Video className="w-4 h-4 text-emerald-300" />
             ) : (

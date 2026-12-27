@@ -24,6 +24,7 @@ import type { RemotePlayerState } from '../game/types';
 import type { CallSnapshot } from '../game/webrtcCall';
 import type { MultiplayerStatus } from '../game/multiplayer';
 import type { ReelItem } from '../game/reels';
+import { ReelsAudioEngine } from '../game/reelsAudio';
 import { ReelsFeed } from './ReelsFeed';
 import {
   PHOTO_FILTERS,
@@ -109,6 +110,22 @@ export function YolPhoneModal({
   const [tab, setTab] = useState<PhoneTab>(
     callState.phase !== 'idle' ? 'calls' : initialTab
   );
+  const sfxRef = useRef<ReelsAudioEngine | null>(null);
+
+  const getSfx = () => {
+    if (!sfxRef.current) {
+      sfxRef.current = new ReelsAudioEngine();
+    }
+    sfxRef.current.unlock();
+    return sfxRef.current;
+  };
+
+  useEffect(() => {
+    return () => {
+      sfxRef.current?.dispose();
+      sfxRef.current = null;
+    };
+  }, []);
 
   // Switch straight to Calls screen when a call starts or arrives
   useEffect(() => {
@@ -195,6 +212,7 @@ export function YolPhoneModal({
   }, [tab, camSource, realFacing, previewDataUrl]);
 
   const handleShutter = () => {
+    getSfx().playShutterClick();
     if (camSource === 'game') {
       const rawUrl = onCaptureGameSelfie(frontTruckAngle);
       if (!rawUrl) {
@@ -394,7 +412,10 @@ export function YolPhoneModal({
                         <div className="flex items-center gap-3">
                           <button
                             type="button"
-                            onClick={() => onToggleLike(post.id)}
+                            onClick={() => {
+                              getSfx().playLikePop();
+                              onToggleLike(post.id);
+                            }}
                             className="flex items-center gap-1 text-xs cursor-pointer"
                           >
                             <Heart
@@ -834,7 +855,10 @@ export function YolPhoneModal({
         <div className="shrink-0 grid grid-cols-4 bg-[#0d121a] border-t border-white/10 px-1.5 py-2">
           <button
             type="button"
-            onClick={() => setTab('yolgram')}
+            onClick={() => {
+              getSfx().playPhoneTap();
+              setTab('yolgram');
+            }}
             className={`flex flex-col items-center gap-0.5 py-1 rounded-lg cursor-pointer ${
               tab === 'yolgram' ? 'text-amber-400' : 'text-slate-400'
             }`}
@@ -845,7 +869,10 @@ export function YolPhoneModal({
           <button
             type="button"
             data-testid="phone-tab-reels"
-            onClick={() => setTab('reels')}
+            onClick={() => {
+              getSfx().playPhoneTap();
+              setTab('reels');
+            }}
             className={`flex flex-col items-center gap-0.5 py-1 rounded-lg cursor-pointer ${
               tab === 'reels' ? 'text-amber-400' : 'text-slate-400'
             }`}
@@ -855,7 +882,10 @@ export function YolPhoneModal({
           </button>
           <button
             type="button"
-            onClick={() => setTab('selfie')}
+            onClick={() => {
+              getSfx().playPhoneTap();
+              setTab('selfie');
+            }}
             className={`flex flex-col items-center gap-0.5 py-1 rounded-lg cursor-pointer ${
               tab === 'selfie' ? 'text-amber-400' : 'text-slate-400'
             }`}
@@ -865,7 +895,10 @@ export function YolPhoneModal({
           </button>
           <button
             type="button"
-            onClick={() => setTab('calls')}
+            onClick={() => {
+              getSfx().playPhoneTap();
+              setTab('calls');
+            }}
             className={`relative flex flex-col items-center gap-0.5 py-1 rounded-lg cursor-pointer ${
               tab === 'calls' ? 'text-amber-400' : 'text-slate-400'
             }`}

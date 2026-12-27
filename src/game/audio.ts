@@ -32,6 +32,10 @@ export class TruckAudioEngine {
   private windSrc: AudioBufferSourceNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private airBrakeBuf: AudioBuffer | null = null;
+  private blowOffBuf: AudioBuffer | null = null;
+  private relayBuf: AudioBuffer | null = null;
+  private suspended = false;
 
   private createSaturationCurve(amount = 2.6): Float32Array<ArrayBuffer> {
     const n = 256;
@@ -46,7 +50,7 @@ export class TruckAudioEngine {
 
   public unlock(): void {
     if (this.started) {
-      if (this.ctx?.state === 'suspended') {
+      if (!this.suspended && this.ctx?.state === 'suspended') {
         void this.ctx.resume();
       }
       return;
@@ -62,7 +66,7 @@ export class TruckAudioEngine {
       // Soft waveshaper exhaust warmth & grit
       const shaper = this.ctx.createWaveShaper();
       shaper.curve = this.createSaturationCurve(2.4);
-      shaper.oversample = '2x';
+      shaper.oversample = 'none';
 
       // Primary diesel resonant muffler filter
       const filter = this.ctx.createBiquadFilter();
@@ -211,9 +215,54 @@ export class TruckAudioEngine {
       this.hornOscA.start();
       this.hornOscB.start();
 
+      // Pre-allocate short transient SFX buffers once so driving/braking/signaling never allocates buffers
+      const abLen = Math.floor(this.ctx.sampleRate * 0.28);
+      const abBuf = this.ctx.createBuffer(1, abLen, this.ctx.sampleRate);
+      const abData = abBuf.getChannelData(0);
+      for (let i = 0; i < abLen; i++) {
+        abData[i] = (Math.random() * 2 - 1) * Math.exp(-i / (abLen * 0.35));
+      }
+      this.airBrakeBuf = abBuf;
+
+      const boLen = Math.floor(this.ctx.sampleRate * 0.24);
+      const boBuf = this.ctx.createBuffer(1, boLen, this.ctx.sampleRate);
+      const boData = boBuf.getChannelData(0);
+      for (let i = 0; i < boLen; i++) {
+        const t = i / boLen;
+        const env = Math.sin(Math.min(1, t * 5) * Math.PI * 0.5) * Math.exp(-t * 5.2);
+        const flutter = 0.7 + 0.3 * Math.sin(t * Math.PI * 16);
+        boData[i] = (Math.random() * 2 - 1) * env * flutter;
+      }
+      this.blowOffBuf = boBuf;
+
+      const rlLen = Math.floor(this.ctx.sampleRate * 0.026);
+      const rlBuf = this.ctx.createBuffer(1, rlLen, this.ctx.sampleRate);
+      const rlData = rlBuf.getChannelData(0);
+      for (let i = 0; i < rlLen; i++) {
+        rlData[i] = (Math.random() * 2 - 1) * Math.exp(-(i / rlLen) * 14);
+      }
+      this.relayBuf = rlBuf;
+
       this.started = true;
+      if (this.suspended && this.ctx.state === 'running') {
+        void this.ctx.suspend();
+      }
     } catch {
       // Ignore autoplay errors gracefully
+    }
+  }
+
+  public setSuspended(suspended: boolean): void {
+    this.suspended = suspended;
+    if (!this.started || !this.ctx) return;
+    try {
+      if (suspended && this.ctx.state === 'running') {
+        void this.ctx.suspend();
+      } else if (!suspended && this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+    } catch {
+      // Ignore suspend/resume errors
     }
   }
 
@@ -236,7 +285,7 @@ export class TruckAudioEngine {
   }
 
   public update(rpm: number, throttle: number, speedKmh: number, active: boolean, hornOn: boolean, blinkerOn: boolean): void {
-    if (!this.started || !this.ctx || !this.engineGain || !this.engineOscLow || !this.engineOscMid) return;
+    if (!this.started || this.suspended || !this.ctx || !this.engineGain || !this.engineOscLow || !this.engineOscMid) return;
     const now = this.ctx.currentTime;
 
     if (!active) {
@@ -303,15 +352,9 @@ export class TruckAudioEngine {
   }
 
   public playAirBrake(): void {
-    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
-    const bufferSize = this.ctx.sampleRate * 0.28;
-    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.35));
-    }
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted || !this.airBrakeBuf) return;
     const noise = this.ctx.createBufferSource();
-    noise.buffer = buffer;
+    noise.buffer = this.airBrakeBuf;
     const hp = this.ctx.createBiquadFilter();
     hp.type = 'bandpass';
     hp.frequency.value = 3200;
@@ -329,18 +372,9 @@ export class TruckAudioEngine {
   }
 
   public playTurboBlowOff(intensity = 0.7): void {
-    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
-    const len = Math.floor(this.ctx.sampleRate * 0.24);
-    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const d = buffer.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      const t = i / len;
-      const env = Math.sin(Math.min(1, t * 5) * Math.PI * 0.5) * Math.exp(-t * 5.2);
-      const flutter = 0.7 + 0.3 * Math.sin(t * Math.PI * 16);
-      d[i] = (Math.random() * 2 - 1) * env * flutter;
-    }
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted || !this.blowOffBuf) return;
     const src = this.ctx.createBufferSource();
-    src.buffer = buffer;
+    src.buffer = this.blowOffBuf;
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
     bp.frequency.setValueAtTime(2400, this.ctx.currentTime);
@@ -355,7 +389,7 @@ export class TruckAudioEngine {
   }
 
   public playThunder(): void {
-    if (!this.started || !this.ctx || !this.masterGain || this.muted || this.ambientVolume <= 0.02) return;
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted || this.ambientVolume <= 0.02) return;
     const dur = 2.6 + Math.random() * 1.4;
     const len = Math.floor(this.ctx.sampleRate * dur);
     const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
@@ -764,17 +798,10 @@ export class TruckAudioEngine {
   }
 
   private playRelayTick(isHigh: boolean): void {
-    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted || !this.relayBuf) return;
     const t0 = this.ctx.currentTime;
-    const len = Math.floor(this.ctx.sampleRate * 0.026);
-    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) {
-      const t = i / len;
-      d[i] = (Math.random() * 2 - 1) * Math.exp(-t * 14);
-    }
     const src = this.ctx.createBufferSource();
-    src.buffer = buf;
+    src.buffer = this.relayBuf;
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
     bp.frequency.value = isHigh ? 1480 : 1090;
@@ -866,6 +893,9 @@ export class TruckAudioEngine {
     this.rainGain = null;
     this.windSrc = null;
     this.windGain = null;
+    this.airBrakeBuf = null;
+    this.blowOffBuf = null;
+    this.relayBuf = null;
     try {
       this.ctx?.close();
     } catch {

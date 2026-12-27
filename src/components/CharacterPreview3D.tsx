@@ -21,8 +21,16 @@ export function CharacterPreview3D({ appearance, walking }: CharacterPreview3DPr
     const host = hostRef.current;
     if (!host) return;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const isMobile =
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+      (window.matchMedia?.('(pointer: coarse)').matches && Math.min(window.screen.width, window.screen.height) <= 900);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isMobile,
+      alpha: true,
+      powerPreference: isMobile ? 'default' : 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.setSize(host.clientWidth || 320, host.clientHeight || 420);
     renderer.domElement.style.display = 'block';
@@ -81,11 +89,16 @@ export function CharacterPreview3D({ appearance, walking }: CharacterPreview3DPr
 
     let rafId = 0;
     let lastMs = performance.now();
+    let lastRenderMs = 0;
     let walkPhase = 0;
     let idlePhase = 0;
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
+      if (isMobile && now - lastRenderMs < 32) {
+        return;
+      }
+      lastRenderMs = now;
       const dt = Math.min(0.05, (now - lastMs) / 1000);
       lastMs = now;
       idlePhase += dt;
