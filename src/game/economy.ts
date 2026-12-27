@@ -40,10 +40,10 @@ export function createDefaultSave(): SaveData {
     wheelSettings: mobile
       ? {
           ...DEFAULT_WHEEL_SETTINGS,
-          graphicsPreset: 'medium',
-          shadowQuality: 'off',
-          upscaleMode: 'balanced',
-          casSharpness: 0.25,
+          graphicsPreset: 'high',
+          shadowQuality: 'medium',
+          upscaleMode: 'quality',
+          casSharpness: 0.30,
         }
       : { ...DEFAULT_WHEEL_SETTINGS },
     driverAppearance: { ...DEFAULT_DRIVER_APPEARANCE },

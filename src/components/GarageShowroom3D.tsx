@@ -154,18 +154,18 @@ export function GarageShowroom3D({
       (window.matchMedia?.('(pointer: coarse)').matches && Math.min(window.screen.width, window.screen.height) <= 900);
     const cores = navigator.hardwareConcurrency || 4;
     const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
-    const isLowEnd = isSoftwareGl || (isMobile && (cores <= 4 || mem <= 4));
+    const isLowEnd = isSoftwareGl || (isMobile && (cores <= 2 || mem <= 2));
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl && !isMobile,
+      antialias: !isSoftwareGl && !isLowEnd,
       powerPreference: isMobile ? 'default' : 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
-    const dprCap = isLowEnd ? 1 : isMobile ? 1.25 : 2;
+    const dprCap = isLowEnd ? 1.25 : isMobile ? 1.85 : 2;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
     const enableShadows = !isSoftwareGl && !isMobile && !isLowEnd;
     renderer.shadowMap.enabled = enableShadows;
@@ -173,7 +173,7 @@ export function GarageShowroom3D({
     renderer.setSize(width, height);
     container.appendChild(renderer.domElement);
 
-    const maxAniso = Math.min(isLowEnd ? 2 : isMobile ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = Math.min(isLowEnd ? 2 : 8, renderer.capabilities.getMaxAnisotropy());
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x131922);
@@ -500,7 +500,7 @@ export function GarageShowroom3D({
           st.activeRig.dispose();
         }
         const rig = buildTruckRig(spec, pHex, {
-          lightweight: isMobile,
+          lightweight: isLowEnd,
           skipInterior: isMobile,
         });
         rig.root.position.set(0, 0.22, 0);

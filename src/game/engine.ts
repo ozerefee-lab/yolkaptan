@@ -487,20 +487,20 @@ export class TruckSimEngine {
       (window.matchMedia?.('(pointer: coarse)').matches && Math.min(window.screen.width, window.screen.height) <= 900);
     const cores = navigator.hardwareConcurrency || 4;
     const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
-    this.isLowEndMobile = this.isMobile && (cores <= 4 || mem <= 4);
+    this.isLowEndMobile = this.isMobile && (cores <= 2 || mem <= 2);
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.isMobile,
+      antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
       stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.isMobile ? 1.18 : 1.12;
-    const bootDprCap = this.isSoftwareGl ? 1 : this.isLowEndMobile ? 1.2 : this.isMobile ? 1.4 : 2.25;
+    const bootDprCap = this.isSoftwareGl ? 1 : this.isLowEndMobile ? 1.35 : this.isMobile ? 2.0 : 2.25;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, bootDprCap));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isLowEndMobile;
@@ -583,7 +583,7 @@ export class TruckSimEngine {
 
     // Build textures & static scenic world
     const maxAniso = Math.min(
-      this.isLowEndMobile ? 2 : this.isMobile ? 4 : 16,
+      this.isLowEndMobile ? 4 : this.isMobile ? 8 : 16,
       this.renderer.capabilities.getMaxAnisotropy()
     );
     this.contactShadowTex = createContactShadowTexture();
@@ -686,7 +686,7 @@ export class TruckSimEngine {
 
     // Build player truck & soft contact shadows
     this.truckRig = buildTruckRig(this.currentTruckSpec, this.currentPaintHex, {
-      lightweight: this.isMobile,
+      lightweight: this.isLowEndMobile,
     });
     this.bindMirrorMaterials();
     this.scene.add(this.truckRig.root);
@@ -5512,13 +5512,13 @@ export class TruckSimEngine {
       targetPr = Math.min(1, preset.renderScale * this.dynScale);
     } else if (this.isMobile) {
       if (isUltra) {
-        targetPr = Math.min(Math.max(rawDpr, 1.45), 1.75);
+        targetPr = Math.min(Math.max(rawDpr, 1.85), 2.5);
       } else if (isQuality) {
-        targetPr = Math.max(0.8, Math.min(rawDpr, this.isLowEndMobile ? 1.05 : 1.25) * effectiveDynScale);
+        targetPr = Math.max(1.45, Math.min(rawDpr, this.isLowEndMobile ? 1.55 : 2.0) * effectiveDynScale);
       } else if (mode === 'balanced') {
-        targetPr = Math.max(0.78, Math.min(rawDpr, 1.0) * effectiveDynScale);
+        targetPr = Math.max(1.25, Math.min(rawDpr, this.isLowEndMobile ? 1.3 : 1.65) * effectiveDynScale);
       } else {
-        targetPr = Math.max(0.72, Math.min(rawDpr, 0.85) * effectiveDynScale);
+        targetPr = Math.max(1.0, Math.min(rawDpr, 1.35) * effectiveDynScale);
       }
     } else {
       const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.25) : 2.0;
@@ -5551,7 +5551,7 @@ export class TruckSimEngine {
       if (this.sunLight) {
         this.sunLight.castShadow = enabled;
         const mapSz = this.isMobile
-          ? 512
+          ? (this.isLowEndMobile ? 512 : 1024)
           : effectiveShadowQ === 'ultra'
             ? 2048
             : 1024;
@@ -5621,7 +5621,7 @@ export class TruckSimEngine {
     this.scene.remove(this.truckRig.root);
     this.truckRig.dispose();
     this.truckRig = buildTruckRig(this.currentTruckSpec, paintHex, {
-      lightweight: this.isMobile,
+      lightweight: this.isLowEndMobile,
     });
     this.bindMirrorMaterials();
     this.truckRig.applyLivery(this.currentLivery, paintHex);
@@ -5722,7 +5722,7 @@ export class TruckSimEngine {
       this.trailerRig.dispose();
     }
     this.trailerRig = buildTrailerRig(job.trailerType, job.trailerColor, job.cargoName, {
-      lightweight: this.isMobile,
+      lightweight: this.isLowEndMobile,
     });
     this.scene.add(this.trailerRig.root);
     this.trailerShadowDisc.visible = true;
