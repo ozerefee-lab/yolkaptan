@@ -1826,3 +1826,218 @@ export function createYolpetMarketTexture(anisotropy = 4): THREE.CanvasTexture {
   tex.anisotropy = anisotropy;
   return tex;
 }
+
+export function createAtaturkPlaqueTexture(anisotropy = 4): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 256);
+  const grad = ctx.createLinearGradient(0, 0, 512, 256);
+  grad.addColorStop(0, '#171412');
+  grad.addColorStop(0.5, '#29221d');
+  grad.addColorStop(1, '#14110f');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 256);
+
+  ctx.strokeStyle = '#e5b95c';
+  ctx.lineWidth = 9;
+  ctx.strokeRect(10, 10, 492, 236);
+  ctx.strokeStyle = '#a37b2c';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(22, 22, 468, 212);
+
+  // Subtle crescent & star emblem at top center
+  ctx.fillStyle = '#dc2626';
+  ctx.beginPath();
+  ctx.arc(256, 52, 21, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(252, 52, 11.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#dc2626';
+  ctx.beginPath();
+  ctx.arc(256, 52, 9.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(265, 52, 3.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fde68a';
+  ctx.font = 'bold 31px "Chakra Petch", sans-serif';
+  ctx.fillText('GAZİ M. KEMAL ATATÜRK', 256, 112);
+
+  ctx.fillStyle = '#e5b95c';
+  ctx.font = 'bold 23px "Chakra Petch", sans-serif';
+  ctx.fillText('1881  -  193∞', 256, 148);
+
+  ctx.fillStyle = '#fef3c7';
+  ctx.font = 'bold 20px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('YURTTA SULH, CİHANDA SULH', 256, 184);
+
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = 'bold 18px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('NE MUTLU TÜRKÜM DİYENE', 256, 214);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+export function createAtaturkPortraitMedallionTexture(anisotropy = 4): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.clearRect(0, 0, 256, 256);
+
+  // Outer gilded ring
+  const rimGrad = ctx.createRadialGradient(128, 128, 56, 128, 128, 122);
+  rimGrad.addColorStop(0, '#422c14');
+  rimGrad.addColorStop(0.76, '#6e4e26');
+  rimGrad.addColorStop(0.88, '#e8be62');
+  rimGrad.addColorStop(1, '#9c6e21');
+  ctx.fillStyle = rimGrad;
+  ctx.beginPath();
+  ctx.arc(128, 128, 120, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Inner dark bronze recessed medallion
+  const innerGrad = ctx.createRadialGradient(118, 108, 12, 128, 128, 96);
+  innerGrad.addColorStop(0, '#3a291a');
+  innerGrad.addColorStop(1, '#1e1610');
+  ctx.fillStyle = innerGrad;
+  ctx.beginPath();
+  ctx.arc(128, 128, 96, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Laurel wreath arcs at bottom left & right
+  ctx.strokeStyle = '#d4a64a';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(128, 128, 86, Math.PI * 0.62, Math.PI * 0.94);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(128, 128, 86, Math.PI * 0.06, Math.PI * 0.38);
+  ctx.stroke();
+
+  // Clean sculpted Kocatepe profile relief silhouette in warm brushed gold
+  const silGrad = ctx.createLinearGradient(80, 56, 175, 200);
+  silGrad.addColorStop(0, '#fbe094');
+  silGrad.addColorStop(0.55, '#d49d3a');
+  silGrad.addColorStop(1, '#8c5e18');
+  ctx.fillStyle = silGrad;
+  ctx.beginPath();
+  // Head crown + swept-back hair -> brow -> nose -> mustache/lips -> chin -> neck -> greatcoat lapel & shoulders
+  ctx.moveTo(106, 62);
+  ctx.bezierCurveTo(132, 50, 158, 60, 160, 84);
+  ctx.lineTo(164, 96);
+  ctx.lineTo(174, 112); // nose bridge & tip
+  ctx.lineTo(164, 118);
+  ctx.lineTo(166, 128); // upper lip
+  ctx.lineTo(162, 134); // lower lip
+  ctx.lineTo(164, 144); // firm chin
+  ctx.lineTo(148, 152);
+  ctx.lineTo(145, 168);
+  ctx.bezierCurveTo(168, 178, 182, 198, 182, 212);
+  ctx.arc(128, 128, 92, 0.72, 2.42);
+  ctx.bezierCurveTo(78, 198, 88, 176, 106, 166);
+  ctx.lineTo(104, 142);
+  ctx.bezierCurveTo(88, 124, 86, 84, 106, 62);
+  ctx.closePath();
+  ctx.fill();
+
+  // Crisp gold border & star crest above silhouette
+  ctx.fillStyle = '#fde68a';
+  ctx.beginPath();
+  ctx.arc(128, 34, 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#f5d27a';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(128, 128, 97, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  return tex;
+}
+
+export function createBusDestinationTexture(
+  routeTitle: string,
+  accentHex = '#fbbf24'
+): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 96);
+  ctx.fillStyle = '#05080f';
+  ctx.fillRect(0, 0, 512, 96);
+
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 504, 88);
+
+  // Simulated amber/cyan LED matrix dot grid backdrop
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+  for (let gx = 10; gx < 504; gx += 8) {
+    for (let gy = 10; gy < 88; gy += 8) {
+      ctx.fillRect(gx, gy, 3, 3);
+    }
+  }
+
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(14, 16, 76, 64);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 34px "Chakra Petch", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('VIP', 52, 49);
+
+  ctx.shadowColor = accentHex;
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = accentHex;
+  ctx.font = 'bold 34px "Chakra Petch", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(routeTitle.slice(0, 24), 106, 48);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createAtaturkCrestTexture(): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 128);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 256, 128);
+
+  ctx.strokeStyle = '#f59e0b';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(6, 6, 244, 116);
+
+  ctx.fillStyle = '#dc2626';
+  ctx.beginPath();
+  ctx.arc(44, 64, 24, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(41, 64, 13, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#dc2626';
+  ctx.beginPath();
+  ctx.arc(45, 64, 10.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(54, 64, 4.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fef3c7';
+  ctx.font = 'bold 28px "Chakra Petch", sans-serif';
+  ctx.fillText('K. ATATÜRK', 82, 54);
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = 'bold 17px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('1881 - 193∞', 82, 86);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+

@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { ChevronRight, Cloud, CloudFog, CloudLightning, CloudRain, Map as MapIcon, Moon, Music2, Package, Play, Sliders, Sun, Sunrise, Users, Warehouse } from 'lucide-react';
+import { ChevronRight, Cloud, CloudFog, CloudLightning, CloudRain, Map as MapIcon, Moon, Music2, Package, Play, Sliders, Sun, Sunrise, User, Users, Warehouse } from 'lucide-react';
 import { UPSCALE_PRESETS } from '../game/casShader';
 import { formatMoneyTRY } from '../game/economy';
 import type { TimeOfDay, UpscaleMode, WeatherType } from '../game/types';
@@ -26,6 +26,8 @@ interface TitleOverlayProps {
   onOpenSettings: () => void;
   onOpenMusic: () => void;
   musicPlaying: boolean;
+  driverName: string;
+  onOpenCharacter: () => void;
   onChangeTimeOfDay: (tod: TimeOfDay) => void;
   onChangeWeather: (w: WeatherType) => void;
   onChangeUpscaleMode: (mode: UpscaleMode) => void;
@@ -66,6 +68,8 @@ export const TitleOverlay = memo(function TitleOverlay({
   onOpenSettings,
   onOpenMusic,
   musicPlaying,
+  driverName,
+  onOpenCharacter,
   onChangeTimeOfDay,
   onChangeWeather,
   onChangeUpscaleMode,
@@ -260,12 +264,12 @@ export const TitleOverlay = memo(function TitleOverlay({
                 <Users className={`w-4 h-4 shrink-0 ${mpConnected ? 'text-emerald-400' : 'text-amber-400'}`} />
                 <div className="min-w-0">
                   <div className="title-item-label text-[13px] font-semibold text-slate-100 truncate">
-                    Konvoy · Çevrimiçi
+                    Çevrimiçi Konvoy
                   </div>
                   <div className="title-item-desc text-[10.5px] text-slate-400 truncate">
                     {mpConnected
                       ? `Bağlı · ${onlineCount} sürücü yolda`
-                      : 'Telefon ve bilgisayarla aynı odada sür'}
+                      : 'Oda kur, kod paylaş veya açık odalara katıl'}
                   </div>
                 </div>
               </div>
@@ -290,6 +294,25 @@ export const TitleOverlay = memo(function TitleOverlay({
               </div>
               <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
             </button>
+            <button
+              type="button"
+              onClick={onOpenCharacter}
+              className="title-menu-btn w-full min-w-0 min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-2 text-left hover:bg-white/6 transition-colors cursor-pointer group"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <User className="w-4 h-4 text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="title-item-label text-[13px] font-semibold text-slate-100 truncate">
+                    Karakter &amp; İsim ({driverName})
+                  </div>
+                  <div className="title-item-desc text-[10.5px] text-slate-400 truncate">
+                    Şoför adını, şapka, ceket ve renkleri özelleştir
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-sky-400 transition-colors shrink-0" />
+            </button>
+
             <button
               type="button"
               onClick={onOpenMusic}

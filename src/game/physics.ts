@@ -1,4 +1,11 @@
-import type { TransmissionMode, TruckSpec, WheelAxisBinding } from './types';
+import type {
+  SuspensionHeightMode,
+  SuspensionState,
+  SuspensionStiffnessMode,
+  TransmissionMode,
+  TruckSpec,
+  WheelAxisBinding,
+} from './types';
 
 export interface TruckPhysicsState {
   x: number;
@@ -14,6 +21,90 @@ export interface TruckPhysicsState {
   damage: number; // 0..100
   cruiseControl: boolean;
   cruiseTargetKmh: number;
+  suspension?: SuspensionState;
+}
+
+export function createDefaultSuspensionState(): SuspensionState {
+  return {
+    heave: 0,
+    heaveVel: 0,
+    pitch: 0,
+    pitchVel: 0,
+    roll: 0,
+    rollVel: 0,
+    rideHeightOffset: 0,
+  };
+}
+
+export function getTargetRideHeightOffset(mode: SuspensionHeightMode): number {
+  if (mode === 'low') return -0.11;
+  if (mode === 'high') return 0.14;
+  return 0;
+}
+
+export function stepSuspensionPhysics(
+  prev: SuspensionState | undefined,
+  opts: {
+    accelMs2: number;
+    steerAngle: number;
+    speedMs: number;
+    offRoad: boolean;
+    roadTimeSec: number;
+    heightMode: SuspensionHeightMode;
+    stiffnessMode: SuspensionStiffnessMode;
+    gearShifted: boolean;
+    isBus?: boolean;
+    dt: number;
+  }
+): SuspensionState {
+  const s = prev ? { ...prev } : createDefaultSuspensionState();
+  const dt = Math.min(0.04, Math.max(0.001, opts.dt));
+
+  const kMult = opts.stiffnessMode === 'comfort' ? 0.72 : opts.stiffnessMode === 'sport' ? 1.45 : 1.0;
+  const dMult = opts.stiffnessMode === 'comfort' ? 0.78 : opts.stiffnessMode === 'sport' ? 1.32 : 1.0;
+  const travelLimit = opts.isBus ? 0.14 : 0.16;
+
+  // Target ride height shifts smoothly with pneumatic ECAS bellows
+  const targetRide = getTargetRideHeightOffset(opts.heightMode);
+  s.rideHeightOffset += (targetRide - s.rideHeightOffset) * (1 - Math.exp(-4.5 * dt));
+
+  // Road undulations & offroad bump excitation
+  const speedAbs = Math.abs(opts.speedMs);
+  const speed01 = Math.min(1, speedAbs / 28);
+  const bumpFreq = 4.2 + speedAbs * 0.52;
+  const roadNoise =
+    (Math.sin(opts.roadTimeSec * bumpFreq) * 0.6 +
+      Math.sin(opts.roadTimeSec * bumpFreq * 1.73 + 1.2) * 0.4) *
+    (opts.offRoad ? 0.095 : 0.016) *
+    speed01;
+
+  // Vertical spring-damper (heave)
+  const kHeave = 48 * kMult;
+  const cHeave = 9.8 * dMult;
+  const heaveTarget = roadNoise + (opts.gearShifted ? -0.018 : 0);
+  const heaveAcc = kHeave * (heaveTarget - s.heave) - cHeave * s.heaveVel;
+  s.heaveVel += heaveAcc * dt;
+  s.heave = Math.max(-travelLimit, Math.min(travelLimit, s.heave + s.heaveVel * dt));
+
+  // Pitch: brake nose-dive (-accel => +pitch nose down) & throttle squat
+  const clampedAccel = Math.max(-11, Math.min(9, opts.accelMs2));
+  const targetPitch = -clampedAccel * (opts.isBus ? 0.0056 : 0.0064) / kMult + (opts.gearShifted ? -0.011 : 0);
+  const kPitch = 38 * kMult;
+  const cPitch = 8.4 * dMult;
+  const pitchAcc = kPitch * (targetPitch - s.pitch) - cPitch * s.pitchVel;
+  s.pitchVel += pitchAcc * dt;
+  s.pitch = Math.max(-0.075, Math.min(0.075, s.pitch + s.pitchVel * dt));
+
+  // Roll: cornering lateral-G body lean + subtle road camber oscillation
+  const lateralG = Math.max(-1.2, Math.min(1.2, opts.steerAngle * (speedAbs / 18)));
+  const targetRoll = -lateralG * (opts.isBus ? 0.038 : 0.034) / kMult + roadNoise * 0.16;
+  const kRoll = 34 * kMult;
+  const cRoll = 7.8 * dMult;
+  const rollAcc = kRoll * (targetRoll - s.roll) - cRoll * s.rollVel;
+  s.rollVel += rollAcc * dt;
+  s.roll = Math.max(-0.07, Math.min(0.07, s.roll + s.rollVel * dt));
+
+  return s;
 }
 
 export interface PhysicsInputs {
@@ -25,6 +116,7 @@ export interface PhysicsInputs {
   shiftDown?: boolean;
   directGear?: number | null; // -1 = R, 0 = N, 1..12
   cargoWeightTons?: number;
+  topSpeedBonusKmh?: number;
 }
 
 /**
@@ -81,7 +173,7 @@ export function normalizeAngle(angle: number): number {
 }
 
 /** Gear speed ceilings in km/h for 12-speed heavy truck transmission */
-const GEAR_MAX_KMH = [0, 12, 20, 29, 39, 50, 62, 74, 86, 98, 108, 118, 128];
+const GEAR_MAX_KMH = [0, 12, 21, 31, 42, 54, 67, 81, 95, 110, 126, 145, 175];
 
 export function formatGearLabel(gear: number): string {
   if (gear === -1) return 'R';
@@ -101,9 +193,11 @@ export function stepTruckPhysics(
   const dt = Math.min(0.05, Math.max(0.001, dtRaw));
   const next = { ...state };
 
-  const cargoTons = state.hasTrailer ? input.cargoWeightTons ?? 16 : 0;
-  const totalMassTons = 9.5 + cargoTons;
-  const maxSpeedMs = truck.topSpeedKmh / 3.6;
+  const isBus = truck.vehicleType === 'bus';
+  const cargoTons = isBus ? (input.cargoWeightTons ?? 4) : state.hasTrailer ? input.cargoWeightTons ?? 16 : 0;
+  const totalMassTons = (isBus ? 13.5 : 9.5) + cargoTons;
+  const effectiveTopSpeedKmh = truck.topSpeedKmh + (input.topSpeedBonusKmh ?? 0);
+  const maxSpeedMs = effectiveTopSpeedKmh / 3.6;
   const speedKmhAbs = Math.abs(next.speedMs) * 3.6;
 
   // Smooth wheel steering angle; faster speed narrows max steering rate
@@ -144,7 +238,7 @@ export function stepTruckPhysics(
     } else if (next.speedMs >= -0.4 && input.throttle > 0.05 && next.gear <= 0) {
       next.gear = 1;
     } else if (next.gear > 0) {
-      const targetMax = GEAR_MAX_KMH[next.gear] ?? 120;
+      const targetMax = GEAR_MAX_KMH[next.gear] ?? 130;
       if (speedKmhAbs > targetMax * 0.88 && next.gear < 12) {
         next.gear += 1;
       } else if (next.gear > 1 && speedKmhAbs < (GEAR_MAX_KMH[next.gear - 1] ?? 12) * 0.62) {
@@ -160,7 +254,8 @@ export function stepTruckPhysics(
   const accelBase = 4.8 * hpScale * fuelPowerScale;
   const brakeForce = 11.5 * truck.braking;
   const offScale = truck.offroadPenaltyScale ?? 1.0;
-  const dragCoeff = offRoad ? 0.0085 + 0.0235 * offScale : 0.0085;
+  const baseAeroDrag = isBus ? 0.0022 : 0.0026;
+  const dragCoeff = offRoad ? baseAeroDrag + 0.0235 * offScale : baseAeroDrag;
   const rollingResist = offRoad ? 0.65 + 2.15 * offScale : 0.65;
 
   let accel = 0;
@@ -181,7 +276,7 @@ export function stepTruckPhysics(
     if (next.speedMs < -0.25) {
       accel = brakeForce * Math.max(0.4, effectiveThrottle);
     } else {
-      const gearCeilMs = (GEAR_MAX_KMH[next.gear] ?? truck.topSpeedKmh) / 3.6;
+      const gearCeilMs = (GEAR_MAX_KMH[next.gear] ?? effectiveTopSpeedKmh) / 3.6;
       const limiter = next.speedMs > Math.min(maxSpeedMs, gearCeilMs) ? 0.1 : 1.0;
       accel = effectiveThrottle * accelBase * limiter - input.brake * brakeForce;
     }
@@ -216,8 +311,9 @@ export function stepTruckPhysics(
     next.speedMs = 0;
   }
 
-  // Heading update (gentler, heavier real-truck turn rate)
-  const turnRate = -next.steerAngle * (0.62 * speedFactor + 0.24) * (next.speedMs >= 0 ? 1 : -1);
+  // Heading update (gentler, heavier real-truck turn rate; slightly longer wheelbase feel for full-size coaches)
+  const turnScale = isBus ? 0.90 : 1.0;
+  const turnRate = -next.steerAngle * turnScale * (0.62 * speedFactor + 0.24) * (next.speedMs >= 0 ? 1 : -1);
   const moveTurnScale = Math.min(1, Math.abs(next.speedMs) / 2.4);
   next.heading = normalizeAngle(next.heading + turnRate * moveTurnScale * dt);
 
@@ -225,8 +321,8 @@ export function stepTruckPhysics(
   next.x += Math.sin(next.heading) * next.speedMs * dt;
   next.z += Math.cos(next.heading) * next.speedMs * dt;
 
-  // Articulated trailer 5th-wheel kinematics
-  if (next.hasTrailer) {
+  // Articulated trailer 5th-wheel kinematics (never active for buses)
+  if (next.hasTrailer && !isBus) {
     const trailerWheelbase = 9.2;
     const angleDiff = normalizeAngle(next.heading - next.trailerHeading);
     const angularVel = (next.speedMs / trailerWheelbase) * Math.sin(angleDiff);

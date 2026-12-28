@@ -9,14 +9,19 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { CASSharpenShader, getUpscalePreset } from './casShader';
 import {
   DEFAULT_ACCESSORIES,
+  TRUCK_CATALOG,
   getEffectiveHorsepower,
+  getEffectiveTopSpeedKmh,
   getTruckById,
 } from './catalog';
+import { sanitizeDriverName } from './economy';
 import {
   applyPedalAxis,
   applySteeringAxis,
+  createDefaultSuspensionState,
   formatGearLabel,
   normalizeAngle,
+  stepSuspensionPhysics,
   stepTruckPhysics,
   type TruckPhysicsState,
 } from './physics';
@@ -30,6 +35,8 @@ import {
 } from './character';
 import {
   createAsphaltTextures,
+  createAtaturkPlaqueTexture,
+  createAtaturkPortraitMedallionTexture,
   createCobblestoneTexture,
   createConcreteTexture,
   createContactShadowTexture,
@@ -46,6 +53,7 @@ import {
   createTavlaBoardTexture,
   createTerrainTextures,
   createTunnelSignTexture,
+  createTurkishFlagTexture,
   createWarehouseWallTexture,
   createYolpetCanopyTexture,
   createYolpetMarketTexture,
@@ -70,6 +78,10 @@ import type {
   NearStationInfo,
   RemotePlayerState,
   ShadowQuality,
+  SuspensionHeightMode,
+  SuspensionSettings,
+  SuspensionState,
+  SuspensionStiffnessMode,
   TimeOfDay,
   TouchInputState,
   TruckAccessories,
@@ -82,6 +94,7 @@ import {
   BOSPHORUS_BRIDGE_START_T,
   BOSPHORUS_SEGMENT_ID,
   CITY_HUBS,
+  clearFlatTerrainZones,
   findRouteBetweenCities,
   FUEL_STATIONS,
   getCityById,
@@ -93,6 +106,7 @@ import {
   getTerrainHeight,
   isOnDepotApron,
   LANE_OFFSET,
+  registerFlatTerrainZone,
   ROAD_HALF_WIDTH,
   ROAD_SEGMENTS,
   WASH_STATIONS,
@@ -194,6 +208,31 @@ function isNearTollPlaza(segmentId: string, t: number, padT = 0.025): boolean {
   return TOLL_PLACEMENTS.some((tp) => tp.segmentId === segmentId && Math.abs(tp.t - t) <= padT);
 }
 
+function isNearRoadsideTurnout(segmentId: string, t: number, x: number, z: number): boolean {
+  if (KAHVEHANE_DEFS.some((k) => k.segmentId === segmentId && Math.abs(k.t - t) <= 0.035)) return true;
+  if (REST_STOP_DEFS.some((r) => r.segmentId === segmentId && Math.abs(r.t - t) <= 0.035)) return true;
+  for (const st of FUEL_STATIONS) {
+    if (Math.hypot(x - st.pos.x, z - st.pos.z) < 38) return true;
+  }
+  for (const st of WASH_STATIONS) {
+    if (Math.hypot(x - st.pos.x, z - st.pos.z) < 38) return true;
+  }
+  return false;
+}
+
+interface StaticCollider {
+  type: 'box' | 'circle';
+  cx: number;
+  cz: number;
+  halfW: number;
+  halfD: number;
+  cosY: number;
+  sinY: number;
+  radius: number;
+}
+
+const STATIC_COLLIDER_CELL = 100;
+
 function sampleMinTerrainY(x: number, z: number, r = 10): number {
   return Math.min(
     getTerrainHeight(x, z),
@@ -248,11 +287,35 @@ interface RemoteTruckEntry {
   rig: BuiltTruckRig;
   labelSprite: THREE.Sprite;
   labelTex: THREE.CanvasTexture;
+  driverRig: BuiltDriverRig;
+  driverAppearKey: string;
+  driverLabelSprite: THREE.Sprite;
+  driverLabelTex: THREE.CanvasTexture;
   state: RemotePlayerState;
   curX: number;
   curZ: number;
   curHeading: number;
+  curDriverX: number;
+  curDriverZ: number;
+  curDriverYaw: number;
+  walkPhase: number;
   wheelAngle: number;
+  lastLabelKey: string;
+}
+
+interface WorldParkedVehicle {
+  id: string;
+  truckId: string;
+  paintHex: string;
+  engineTier: number;
+  x: number;
+  z: number;
+  heading: number;
+  rig: BuiltTruckRig;
+  shadowDisc: THREE.Mesh;
+  labelSprite: THREE.Sprite;
+  labelTex: THREE.CanvasTexture;
+  isOwnOriginal?: boolean;
 }
 
 interface NpcPerson {
@@ -289,6 +352,8 @@ export interface EngineCallbacks {
   onRequestModalPause?: () => void;
   onCameraChanged?: (mode: CameraMode) => void;
   onNotice?: (message: string) => void;
+  onBoardWorldVehicle?: (truckId: string, paintHex: string, vehicleName: string, isOwnOriginal: boolean) => void;
+  onStateSyncRequest?: () => void;
 }
 
 export class TruckSimEngine {
@@ -316,7 +381,8 @@ export class TruckSimEngine {
   private headlightTarget = new THREE.Object3D();
   private skyDome: THREE.Mesh | null = null;
   private sunFlareSprite: THREE.Sprite | null = null;
-  private roadMat: THREE.MeshStandardMaterial | null = null;
+  private terrainGeo: THREE.PlaneGeometry | null = null;
+  private roadMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial | null = null;
   private atmosphere: HighwayAtmosphere;
   private simMinutes = 9 * 60 + 30; // 09:30 AM default crisp Turkish morning
   private cabPitch = 0;
@@ -333,6 +399,28 @@ export class TruckSimEngine {
   private trafficFrameCounter = 0;
   private titleLastRenderMs = 0;
   private lastAudioUpdateMs = 0;
+  private personGeos: {
+    leg: THREE.BoxGeometry;
+    shoe: THREE.BoxGeometry;
+    torso: THREE.BoxGeometry;
+    stripe: THREE.BoxGeometry;
+    sleeve: THREE.BoxGeometry;
+    forearm: THREE.BoxGeometry;
+    head: THREE.BoxGeometry;
+    topCap: THREE.BoxGeometry;
+    topHair: THREE.BoxGeometry;
+    brim: THREE.BoxGeometry;
+  } | null = null;
+  private personSharedMats: {
+    skin: THREE.MeshStandardMaterial;
+    shoe: THREE.MeshStandardMaterial;
+    hair: THREE.MeshStandardMaterial;
+    vest: THREE.MeshStandardMaterial;
+    stripe: THREE.MeshStandardMaterial;
+    capYellow: THREE.MeshStandardMaterial;
+    capDark: THREE.MeshStandardMaterial;
+  } | null = null;
+  private personColorMats = new Map<string, THREE.MeshStandardMaterial>();
   private cafeUncles: Array<{
     arm: THREE.Object3D;
     head: THREE.Object3D;
@@ -395,12 +483,19 @@ export class TruckSimEngine {
   private dirtPercent = 0;
   private currentLivery: LiveryId = 'solid';
   private currentAccessories: TruckAccessories = { ...DEFAULT_ACCESSORIES };
+  private suspensionSettings: SuspensionSettings = { height: 'normal', stiffness: 'balanced' };
+  private suspension: SuspensionState = createDefaultSuspensionState();
+  private staticColliders: StaticCollider[] = [];
+  private staticColliderGrid = new Map<string, number[]>();
   private washRollers: THREE.Object3D[] = [];
   private npcs: NpcPerson[] = [];
   private pedestrianWalkways: PedestrianWalkway[] = [];
   private onFoot = false;
   private driverAppearance: DriverAppearance = { ...DEFAULT_DRIVER_APPEARANCE };
+  private driverName = 'Kaptan';
   private driver: BuiltDriverRig | null = null;
+  private driverLabelSprite: THREE.Sprite | null = null;
+  private driverLabelTex: THREE.CanvasTexture | null = null;
   private driverX = 0;
   private driverY = 0;
   private driverZ = 0;
@@ -444,6 +539,14 @@ export class TruckSimEngine {
   private trafficCars: TrafficCar[] = [];
   private crashParticles: CrashParticle[] = [];
   private remoteTrucks = new Map<string, RemoteTruckEntry>();
+  private worldVehicles: WorldParkedVehicle[] = [];
+  private activeWorldSlotId: string | null = null;
+  private ownOriginalTruckId: string;
+  private ownOriginalPaintHex: string;
+  private ownOriginalEngineTier: number;
+  private selfMpId: string | null = null;
+  private ridingDriverId: string | null = null;
+  private passengerCamView: 'cabin' | 'chase' = 'cabin';
   private touchInput: TouchInputState = {
     left: false,
     right: false,
@@ -467,6 +570,9 @@ export class TruckSimEngine {
     this.currentTruckSpec = getTruckById(initialTruckId);
     this.currentPaintHex = initialPaint || this.currentTruckSpec.defaultColor;
     this.currentEngineTier = initialEngineTier;
+    this.ownOriginalTruckId = this.currentTruckSpec.id;
+    this.ownOriginalPaintHex = this.currentPaintHex;
+    this.ownOriginalEngineTier = initialEngineTier;
     this.wheelSettings = { ...initialSettings };
 
     // Detect software WebGL (SwiftShader / llvmpipe) to pace rendering smoothly
@@ -493,18 +599,18 @@ export class TruckSimEngine {
     const h = container.clientHeight || window.innerHeight;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobile,
       powerPreference: 'high-performance',
       stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.isMobile ? 1.18 : 1.12;
-    const bootDprCap = this.isSoftwareGl ? 1 : this.isLowEndMobile ? 1.35 : this.isMobile ? 2.0 : 2.25;
+    const bootDprCap = this.isSoftwareGl ? 1 : this.isLowEndMobile ? 1.25 : this.isMobile ? 1.45 : 2.25;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, bootDprCap));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isLowEndMobile;
-    this.renderer.shadowMap.type = this.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isMobile ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
     if (this.isMobile) {
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.shadowMap.needsUpdate = true;
@@ -517,10 +623,10 @@ export class TruckSimEngine {
     this.scene = new THREE.Scene();
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = this.isMobile ? 0.65 : 1.0;
+    this.scene.environmentIntensity = this.isMobile ? 0.5 : 1.0;
     pmrem.dispose();
 
-    const camFar = this.isLowEndMobile ? 1200 : this.isMobile ? 1450 : 3800;
+    const camFar = this.isLowEndMobile ? 680 : this.isMobile ? 840 : 3800;
     this.camera = new THREE.PerspectiveCamera(58, w / h, 0.25, camFar);
 
     // Desktop hardware GPUs run lightweight MSAA + single-pass CAS + vibrant grading
@@ -583,7 +689,7 @@ export class TruckSimEngine {
 
     // Build textures & static scenic world
     const maxAniso = Math.min(
-      this.isLowEndMobile ? 4 : this.isMobile ? 8 : 16,
+      this.isLowEndMobile ? 4 : this.isMobile ? 6 : 16,
       this.renderer.capabilities.getMaxAnisotropy()
     );
     this.contactShadowTex = createContactShadowTexture();
@@ -680,7 +786,7 @@ export class TruckSimEngine {
     };
     this.leftMirrorRT = makeMirrorRT();
     this.rightMirrorRT = makeMirrorRT();
-    const mirrorFar = this.isMobile ? 480 : 900;
+    const mirrorFar = this.isMobile ? 240 : 900;
     this.leftMirrorCam = new THREE.PerspectiveCamera(46, mirrorW / mirrorH, 0.4, mirrorFar);
     this.rightMirrorCam = new THREE.PerspectiveCamera(46, mirrorW / mirrorH, 0.4, mirrorFar);
 
@@ -691,8 +797,11 @@ export class TruckSimEngine {
     this.bindMirrorMaterials();
     this.scene.add(this.truckRig.root);
 
+    const soundProfile = this.currentTruckSpec.engineSoundProfile ?? 'diesel-euro';
+    this.audio.setVehicleAudioProfile(soundProfile, this.currentEngineTier, this.currentTruckSpec.hornPitchHz);
+
     this.truckShadowDisc = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.6, 11.2),
+      new THREE.PlaneGeometry(5.6, this.currentTruckSpec.vehicleType === 'bus' ? 14.4 : 11.2),
       new THREE.MeshBasicMaterial({ map: this.contactShadowTex, transparent: true, depthWrite: false, opacity: 0.72 })
     );
     this.truckShadowDisc.rotation.x = -Math.PI / 2;
@@ -725,6 +834,140 @@ export class TruckSimEngine {
 
     this.lastFrameMs = performance.now();
     this.loop();
+  }
+
+  private registerColliderCells(idx: number, minX: number, maxX: number, minZ: number, maxZ: number): void {
+    const cx0 = Math.floor(minX / STATIC_COLLIDER_CELL);
+    const cx1 = Math.floor(maxX / STATIC_COLLIDER_CELL);
+    const cz0 = Math.floor(minZ / STATIC_COLLIDER_CELL);
+    const cz1 = Math.floor(maxZ / STATIC_COLLIDER_CELL);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const key = `${cx},${cz}`;
+        let list = this.staticColliderGrid.get(key);
+        if (!list) {
+          list = [];
+          this.staticColliderGrid.set(key, list);
+        }
+        list.push(idx);
+      }
+    }
+  }
+
+  private addStaticBoxCollider(cx: number, cz: number, halfW: number, halfD: number, rotY = 0): void {
+    const cosY = Math.cos(rotY);
+    const sinY = Math.sin(rotY);
+    const idx = this.staticColliders.length;
+    this.staticColliders.push({ type: 'box', cx, cz, halfW, halfD, cosY, sinY, radius: 0 });
+    const extX = Math.abs(halfW * cosY) + Math.abs(halfD * sinY) + 1;
+    const extZ = Math.abs(halfW * sinY) + Math.abs(halfD * cosY) + 1;
+    this.registerColliderCells(idx, cx - extX, cx + extX, cz - extZ, cz + extZ);
+  }
+
+  private addLocalBoxCollider(
+    originX: number,
+    originZ: number,
+    rotY: number,
+    localX: number,
+    localZ: number,
+    halfW: number,
+    halfD: number
+  ): void {
+    const cosY = Math.cos(rotY);
+    const sinY = Math.sin(rotY);
+    const wx = originX + localX * cosY + localZ * sinY;
+    const wz = originZ - localX * sinY + localZ * cosY;
+    this.addStaticBoxCollider(wx, wz, halfW, halfD, rotY);
+  }
+
+  private addStaticCircleCollider(cx: number, cz: number, radius: number): void {
+    const idx = this.staticColliders.length;
+    this.staticColliders.push({ type: 'circle', cx, cz, halfW: 0, halfD: 0, cosY: 1, sinY: 0, radius });
+    this.registerColliderCells(idx, cx - radius - 1, cx + radius + 1, cz - radius - 1, cz + radius + 1);
+  }
+
+  private resolveCircleStaticCollisions(
+    px: number,
+    pz: number,
+    rad: number
+  ): { x: number; z: number; hit: boolean; nx: number; nz: number } {
+    const cx0 = Math.floor((px - rad - 18) / STATIC_COLLIDER_CELL);
+    const cx1 = Math.floor((px + rad + 18) / STATIC_COLLIDER_CELL);
+    const cz0 = Math.floor((pz - rad - 18) / STATIC_COLLIDER_CELL);
+    const cz1 = Math.floor((pz + rad + 18) / STATIC_COLLIDER_CELL);
+
+    let x = px;
+    let z = pz;
+    let hit = false;
+    let hitNx = 0;
+    let hitNz = 0;
+    const checked = new Set<number>();
+
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const bucket = this.staticColliderGrid.get(`${cx},${cz}`);
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const idx = bucket[bi];
+          if (checked.has(idx)) continue;
+          checked.add(idx);
+          const col = this.staticColliders[idx];
+          if (col.type === 'circle') {
+            const dx = x - col.cx;
+            const dz = z - col.cz;
+            const minR = col.radius + rad;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < minR * minR) {
+              const d = Math.sqrt(d2) || 0.001;
+              const nx = dx / d;
+              const nz = dz / d;
+              x = col.cx + nx * minR;
+              z = col.cz + nz * minR;
+              hit = true;
+              hitNx = nx;
+              hitNz = nz;
+            }
+          } else {
+            const dx = x - col.cx;
+            const dz = z - col.cz;
+            const localX = dx * col.cosY - dz * col.sinY;
+            const localZ = dx * col.sinY + dz * col.cosY;
+            const clampedX = Math.max(-col.halfW, Math.min(col.halfW, localX));
+            const clampedZ = Math.max(-col.halfD, Math.min(col.halfD, localZ));
+            const vx = localX - clampedX;
+            const vz = localZ - clampedZ;
+            const d2 = vx * vx + vz * vz;
+            if (d2 < rad * rad) {
+              let plx = 0;
+              let plz = 0;
+              if (d2 > 1e-6) {
+                const d = Math.sqrt(d2);
+                const push = rad - d;
+                plx = (vx / d) * push;
+                plz = (vz / d) * push;
+              } else {
+                const penX = col.halfW - Math.abs(localX);
+                const penZ = col.halfD - Math.abs(localZ);
+                if (penX < penZ) {
+                  plx = (localX >= 0 ? 1 : -1) * (penX + rad);
+                } else {
+                  plz = (localZ >= 0 ? 1 : -1) * (penZ + rad);
+                }
+              }
+              const pushX = plx * col.cosY + plz * col.sinY;
+              const pushZ = -plx * col.sinY + plz * col.cosY;
+              const pLen = Math.hypot(pushX, pushZ) || 1;
+              x += pushX;
+              z += pushZ;
+              hit = true;
+              hitNx = pushX / pLen;
+              hitNz = pushZ / pLen;
+            }
+          }
+        }
+      }
+    }
+    return { x, z, hit, nx: hitNx, nz: hitNz };
   }
 
   private mergeStaticGroupByMaterial(group: THREE.Group, skipSet?: Set<THREE.Object3D>): void {
@@ -807,17 +1050,20 @@ export class TruckSimEngine {
 
   private registerMobileCullGroup(obj: THREE.Object3D, x: number, z: number, maxDistM: number): void {
     if (!this.isMobile) return;
+    const effectiveDist = this.isLowEndMobile
+      ? Math.min(maxDistM, 280)
+      : Math.min(maxDistM, maxDistM >= 600 ? 430 : 350);
     this.mobileCullGroups.push({
       obj,
       x,
       z,
-      maxDistSq: maxDistM * maxDistM,
+      maxDistSq: effectiveDist * effectiveDist,
     });
   }
 
   private updateMobileCulling(force = false): void {
     if (!this.isMobile || this.mobileCullGroups.length === 0) return;
-    if (!force && ++this.cullFrameCounter % 4 !== 0) return;
+    if (!force && ++this.cullFrameCounter % 3 !== 0) return;
     const px = this.physics.x;
     const pz = this.physics.z;
     for (let i = 0; i < this.mobileCullGroups.length; i++) {
@@ -831,7 +1077,273 @@ export class TruckSimEngine {
     }
   }
 
+  private sampleMaxTerrainY(x: number, z: number, r = 14): number {
+    return Math.max(
+      getTerrainHeight(x, z),
+      getTerrainHeight(x - r, z - r),
+      getTerrainHeight(x + r, z - r),
+      getTerrainHeight(x - r, z + r),
+      getTerrainHeight(x + r, z + r)
+    );
+  }
+
+  private rebuildTerrainHeights(): void {
+    if (!this.terrainGeo) return;
+    const posAttr = this.terrainGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < posAttr.count; i++) {
+      const vx = posAttr.getX(i);
+      const vz = posAttr.getZ(i);
+      posAttr.setY(i, getTerrainHeight(vx, vz) - 0.28);
+    }
+    posAttr.needsUpdate = true;
+    this.terrainGeo.computeVertexNormals();
+  }
+
+  private buildAtaturkMonumentGroup(
+    scale: number,
+    includeFlags: boolean,
+    mats: {
+      graniteMat: THREE.Material;
+      marbleMat: THREE.Material;
+      bronzeMat: THREE.Material;
+      goldMat: THREE.Material;
+      plaqueMat: THREE.Material;
+      medallionMat: THREE.Material;
+      flameMat: THREE.Material;
+      steelMat: THREE.Material;
+      flagMat: THREE.Material;
+    }
+  ): THREE.Group {
+    const mon = new THREE.Group();
+    const segs = this.isMobile ? 12 : 18;
+
+    // 1. Monumental Octagonal Granite & Anatolian Travertine Pedestal with Fluted Columns & Torch Urns
+    const step1 = new THREE.Mesh(new THREE.CylinderGeometry(3.05, 3.3, 0.44, 8), mats.graniteMat);
+    step1.rotation.y = Math.PI / 8;
+    step1.position.y = 0.22;
+    step1.receiveShadow = !this.isLowEndMobile;
+    mon.add(step1);
+
+    const step2 = new THREE.Mesh(new THREE.CylinderGeometry(2.38, 2.55, 0.48, 8), mats.marbleMat);
+    step2.rotation.y = Math.PI / 8;
+    step2.position.y = 0.68;
+    mon.add(step2);
+
+    const pedestalBand = new THREE.Mesh(new THREE.BoxGeometry(2.42, 0.16, 2.42), mats.graniteMat);
+    pedestalBand.position.y = 0.98;
+    mon.add(pedestalBand);
+
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(2.08, 2.52, 2.08), mats.marbleMat);
+    shaft.position.y = 2.28;
+    mon.add(shaft);
+
+    // 4 fluted granite corner pilasters framing the marble obelisk shaft
+    [-0.98, 0.98].forEach((px) => {
+      [-0.98, 0.98].forEach((pz) => {
+        const pilaster = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 2.54, 10), mats.graniteMat);
+        pilaster.position.set(px, 2.28, pz);
+        mon.add(pilaster);
+      });
+    });
+
+    const corniceLower = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.14, 2.26), mats.marbleMat);
+    corniceLower.position.y = 3.55;
+    mon.add(corniceLower);
+
+    const corniceGold = new THREE.Mesh(new THREE.BoxGeometry(2.44, 0.16, 2.44), mats.goldMat);
+    corniceGold.position.y = 3.69;
+    mon.add(corniceGold);
+
+    // Corner eternal-flame bronze torch urns on pedestal terrace
+    const urnGeo = new THREE.CylinderGeometry(0.22, 0.13, 0.34, 10);
+    const flameGeo = new THREE.ConeGeometry(0.12, 0.32, 8);
+    [-1.78, 1.78].forEach((ux) => {
+      [-1.78, 1.78].forEach((uz) => {
+        const urn = new THREE.Mesh(urnGeo, mats.bronzeMat);
+        urn.position.set(ux, 0.61, uz);
+        mon.add(urn);
+        const flame = new THREE.Mesh(flameGeo, mats.flameMat);
+        flame.position.set(ux, 0.90, uz);
+        mon.add(flame);
+      });
+    });
+
+    // Gilded Kocatepe Atatürk Portrait Relief Medallion + Engraved Plaques
+    const medallion = new THREE.Mesh(new THREE.CircleGeometry(0.46, 24), mats.medallionMat);
+    medallion.position.set(0, 2.94, 1.06);
+    mon.add(medallion);
+
+    const plaqueGeo = new THREE.PlaneGeometry(1.74, 0.88);
+    const frontPlaque = new THREE.Mesh(plaqueGeo, mats.plaqueMat);
+    frontPlaque.position.set(0, 1.84, 1.06);
+    mon.add(frontPlaque);
+    const backPlaque = new THREE.Mesh(plaqueGeo, mats.plaqueMat);
+    backPlaque.position.set(0, 2.24, -1.06);
+    backPlaque.rotation.y = Math.PI;
+    mon.add(backPlaque);
+
+    // 2. Sculpted Bronze Atatürk Statue in Classic Kocatepe / Statesman Greatcoat & Pelerin
+    const statueBaseY = 3.77;
+    const bronzePlinth = new THREE.Mesh(new THREE.CylinderGeometry(1.02, 1.14, 0.18, 16), mats.bronzeMat);
+    bronzePlinth.position.y = statueBaseY + 0.09;
+    mon.add(bronzePlinth);
+
+    const plinthGoldRim = new THREE.Mesh(new THREE.CylinderGeometry(1.16, 1.18, 0.05, 16), mats.goldMat);
+    plinthGoldRim.position.y = statueBaseY + 0.03;
+    mon.add(plinthGoldRim);
+
+    const figY = statueBaseY + 0.18;
+
+    // Contoured riding boots & trousers stance (slight natural stride)
+    const bootGeo = new THREE.CylinderGeometry(0.105, 0.12, 0.56, 10);
+    [-0.17, 0.17].forEach((lx, idx) => {
+      const boot = new THREE.Mesh(bootGeo, mats.bronzeMat);
+      boot.position.set(lx, figY + 0.27, idx === 0 ? 0.08 : -0.05);
+      boot.rotation.x = idx === 0 ? -0.08 : 0.08;
+      mon.add(boot);
+    });
+
+    // Smooth elliptical tailored greatcoat / overcoat sculpted via LatheGeometry (zero boxy chest!)
+    const coatPoints = [
+      new THREE.Vector2(0.01, 0.24),
+      new THREE.Vector2(0.62, 0.27),
+      new THREE.Vector2(0.55, 0.68),
+      new THREE.Vector2(0.42, 1.18),
+      new THREE.Vector2(0.36, 1.54),
+      new THREE.Vector2(0.44, 1.94),
+      new THREE.Vector2(0.50, 2.24),
+      new THREE.Vector2(0.34, 2.40),
+      new THREE.Vector2(0.16, 2.45),
+      new THREE.Vector2(0.01, 2.45),
+    ];
+    const coatGeo = new THREE.LatheGeometry(coatPoints, segs);
+    const coat = new THREE.Mesh(coatGeo, mats.bronzeMat);
+    coat.scale.set(1.06, 1.0, 0.68);
+    coat.position.y = figY;
+    mon.add(coat);
+
+    // Sculpted rounded shoulders & contoured chest yoke
+    const shoulders = new THREE.Mesh(new THREE.SphereGeometry(0.52, segs, 12), mats.bronzeMat);
+    shoulders.scale.set(1.08, 0.44, 0.62);
+    shoulders.position.set(0, figY + 2.22, 0.01);
+    mon.add(shoulders);
+
+    // Draped asymmetric Pelerin (cape) sweeping gracefully behind the left shoulder
+    const capeGeo = new THREE.CylinderGeometry(0.34, 0.64, 1.82, segs, 1, true, Math.PI * 0.55, Math.PI * 0.92);
+    const cape = new THREE.Mesh(capeGeo, mats.bronzeMat);
+    cape.scale.set(1.06, 1.0, 0.72);
+    cape.position.set(-0.08, figY + 1.38, -0.06);
+    cape.rotation.z = 0.08;
+    mon.add(cape);
+
+    // Tailored coat collar & subtle gilded lapel trim
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.25, 0.16, 14), mats.bronzeMat);
+    collar.position.set(0, figY + 2.44, 0.02);
+    mon.add(collar);
+
+    const lapelCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.18, figY + 2.38, 0.26),
+      new THREE.Vector3(0, figY + 1.98, 0.34),
+      new THREE.Vector3(0.18, figY + 2.38, 0.26),
+    ]);
+    const lapelTube = new THREE.Mesh(new THREE.TubeGeometry(lapelCurve, 12, 0.036, 8, false), mats.goldMat);
+    mon.add(lapelTube);
+
+    // Contoured Left Arm resting firmly beside coat using smooth TubeGeometry
+    const leftArmCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.46, figY + 2.24, 0.02),
+      new THREE.Vector3(-0.56, figY + 1.86, 0.05),
+      new THREE.Vector3(-0.51, figY + 1.48, 0.14),
+    ]);
+    const leftArm = new THREE.Mesh(new THREE.TubeGeometry(leftArmCurve, 12, 0.095, 10, false), mats.bronzeMat);
+    mon.add(leftArm);
+    const leftHand = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 8), mats.bronzeMat);
+    leftHand.position.set(-0.51, figY + 1.45, 0.16);
+    mon.add(leftHand);
+
+    // Contoured Right Arm raised with resolute Kocatepe / forward horizon gesture
+    const rightArmCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.46, figY + 2.24, 0.02),
+      new THREE.Vector3(0.56, figY + 2.18, 0.26),
+      new THREE.Vector3(0.58, figY + 2.34, 0.56),
+      new THREE.Vector3(0.54, figY + 2.48, 0.84),
+    ]);
+    const rightArm = new THREE.Mesh(new THREE.TubeGeometry(rightArmCurve, 14, 0.092, 10, false), mats.bronzeMat);
+    mon.add(rightArm);
+    const rightHand = new THREE.Mesh(new THREE.SphereGeometry(0.082, 8, 8), mats.bronzeMat);
+    rightHand.scale.set(0.85, 0.85, 1.35);
+    rightHand.position.set(0.53, figY + 2.50, 0.89);
+    mon.add(rightHand);
+
+    // Refined Bronze Head Profile (smooth cheekbones, nose bridge, brow arc, chin & swept hair — zero boxes!)
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.145, 0.22, 12), mats.bronzeMat);
+    neck.position.set(0, figY + 2.56, 0.03);
+    mon.add(neck);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.225, segs, 14), mats.bronzeMat);
+    head.scale.set(0.88, 1.14, 0.98);
+    head.position.set(0, figY + 2.84, 0.05);
+    mon.add(head);
+
+    const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.155, 12, 10), mats.bronzeMat);
+    jaw.scale.set(0.88, 0.82, 0.98);
+    jaw.position.set(0, figY + 2.71, 0.09);
+    mon.add(jaw);
+
+    const browArc = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 8), mats.bronzeMat);
+    browArc.scale.set(1.06, 0.28, 0.65);
+    browArc.position.set(0, figY + 2.91, 0.18);
+    mon.add(browArc);
+
+    const noseBridge = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.14, 8), mats.bronzeMat);
+    noseBridge.rotation.x = Math.PI * 0.44;
+    noseBridge.position.set(0, figY + 2.83, 0.26);
+    mon.add(noseBridge);
+
+    // Sculpted swept-back hair crest
+    const hairCrown = new THREE.Mesh(new THREE.SphereGeometry(0.23, segs, 10, 0, Math.PI * 2, 0, Math.PI * 0.54), mats.bronzeMat);
+    hairCrown.scale.set(0.92, 0.94, 1.06);
+    hairCrown.position.set(0, figY + 2.90, 0.02);
+    hairCrown.rotation.x = -0.22;
+    mon.add(hairCrown);
+
+    // 3. Flanking Turkish Flagpoles & Properly Oriented Waving Al Bayrak Banners
+    if (includeFlags) {
+      const poleGeo = new THREE.CylinderGeometry(0.06, 0.09, 7.1, 10);
+      const finialGeo = new THREE.SphereGeometry(0.14, 10, 10);
+      const flagGeo = new THREE.PlaneGeometry(2.05, 1.34, 8, 2);
+      flagGeo.translate(1.025, 0, 0); // Anchor at pole x = 0 so both flags wave outward cleanly!
+      const fPos = flagGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < fPos.count; i++) {
+        const fx = fPos.getX(i);
+        const fy = fPos.getY(i);
+        fPos.setZ(i, Math.sin(fx * 2.5 + fy * 0.8) * 0.14 * Math.min(1, fx * 0.8));
+      }
+      flagGeo.computeVertexNormals();
+
+      [-3.15, 3.15].forEach((px, idx) => {
+        const pole = new THREE.Mesh(poleGeo, mats.steelMat);
+        pole.position.set(px, 3.55, -1.25);
+        mon.add(pole);
+
+        const finial = new THREE.Mesh(finialGeo, mats.goldMat);
+        finial.position.set(px, 7.2, -1.25);
+        mon.add(finial);
+
+        const flag = new THREE.Mesh(flagGeo, mats.flagMat);
+        flag.position.set(px, 6.32, -1.25);
+        if (idx === 0) flag.scale.x = -1;
+        mon.add(flag);
+      });
+    }
+
+    mon.scale.setScalar(scale);
+    return mon;
+  }
+
   private buildWorld(maxAniso: number): void {
+    clearFlatTerrainZones();
+
     // 0. Vast gradient sky dome sphere covering the entire Turkey highway map
     const skyGeo = new THREE.SphereGeometry(2600, 32, 20);
     const skyMat = new THREE.MeshBasicMaterial({
@@ -862,58 +1374,77 @@ export class TruckSimEngine {
     // 1. Massive 3.3km x 2.5km Turkey terrain mesh with bump-mapped hills, Uludağ & Bolu mountains
     const terrainGeo = new THREE.PlaneGeometry(3300, 2500, this.isMobile ? 72 : 128, this.isMobile ? 54 : 96);
     terrainGeo.rotateX(-Math.PI / 2);
-    const posAttr = terrainGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < posAttr.count; i++) {
-      const vx = posAttr.getX(i);
-      const vz = posAttr.getZ(i);
-      posAttr.setY(i, getTerrainHeight(vx, vz) - 0.28);
-    }
-    terrainGeo.computeVertexNormals();
+    this.terrainGeo = terrainGeo;
+    this.rebuildTerrainHeights();
     const terrainTexPair = createTerrainTextures(maxAniso);
-    const terrainMat = new THREE.MeshStandardMaterial({
-      map: terrainTexPair.map,
-      ...(this.isMobile ? {} : { bumpMap: terrainTexPair.bumpMap, bumpScale: 0.72 }),
-      color: 0xaec48d,
-      roughness: 0.96,
-      metalness: 0.0,
-    });
+    const terrainMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({
+          map: terrainTexPair.map,
+          color: 0xaec48d,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: terrainTexPair.map,
+          bumpMap: terrainTexPair.bumpMap,
+          bumpScale: 0.72,
+          color: 0xaec48d,
+          roughness: 0.96,
+          metalness: 0.0,
+        });
     const terrain = new THREE.Mesh(terrainGeo, terrainMat);
     terrain.receiveShadow = true;
     this.scene.add(terrain);
 
     // 2. Multi-province branching highway ribbons (9 distinct highways connecting 7 Turkish cities!)
     const asphaltPair = createAsphaltTextures(maxAniso);
-    const roadMat = new THREE.MeshStandardMaterial({
-      map: asphaltPair.map,
-      ...(this.isMobile ? {} : { bumpMap: asphaltPair.bumpMap, bumpScale: 0.32 }),
-      color: 0xffffff,
-      roughness: 0.68,
-      metalness: 0.08,
-      envMapIntensity: 0.65,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
+    const roadMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({
+          map: asphaltPair.map,
+          color: 0xffffff,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: asphaltPair.map,
+          bumpMap: asphaltPair.bumpMap,
+          bumpScale: 0.32,
+          color: 0xffffff,
+          roughness: 0.68,
+          metalness: 0.08,
+          envMapIntensity: 0.65,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        });
     this.roadMat = roadMat;
 
     const allSegSamples = ROAD_SEGMENTS.reduce((acc, s) => acc + s.samples.length, 0);
     const postGeo = new THREE.BoxGeometry(0.16, 0.96, 0.16);
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.72 });
+    const postMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x64748b })
+      : new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.72 });
     const postInst = new THREE.InstancedMesh(postGeo, postMat, allSegSamples * 2);
 
     const railSegGeo = new THREE.BoxGeometry(0.12, 0.34, 11.4);
-    const railMat = new THREE.MeshStandardMaterial({ color: 0xbec7d4, roughness: 0.38, metalness: 0.78 });
+    const railMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xbec7d4 })
+      : new THREE.MeshStandardMaterial({ color: 0xbec7d4, roughness: 0.38, metalness: 0.78 });
     const railInst = new THREE.InstancedMesh(railSegGeo, railMat, allSegSamples * 2);
 
     const poleGeo = new THREE.CylinderGeometry(0.085, 0.125, 8.0, 8);
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x333b46, roughness: 0.44, metalness: 0.78 });
+    const poleMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x333b46 })
+      : new THREE.MeshStandardMaterial({ color: 0x333b46, roughness: 0.44, metalness: 0.78 });
     const maxLamps = Math.ceil(allSegSamples / 6) + 16;
     const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, maxLamps);
     const armGeo = new THREE.BoxGeometry(2.1, 0.12, 0.14);
     const armInst = new THREE.InstancedMesh(armGeo, poleMat, maxLamps);
     const lampHeadGeo = new THREE.BoxGeometry(0.95, 0.16, 0.42);
-    const lampHeadMat = new THREE.MeshStandardMaterial({ color: 0xfff5cc, emissive: 0xffc86b, emissiveIntensity: 1.15 });
+    const lampHeadMat = this.isMobile
+      ? new THREE.MeshBasicMaterial({ color: 0xffdf99 })
+      : new THREE.MeshStandardMaterial({ color: 0xfff5cc, emissive: 0xffc86b, emissiveIntensity: 1.15 });
     const headInst = new THREE.InstancedMesh(lampHeadGeo, lampHeadMat, maxLamps);
 
     const dummy = new THREE.Object3D();
@@ -958,9 +1489,11 @@ export class TruckSimEngine {
           const segHeading = Math.atan2(next.x - s.x, next.z - s.z);
 
           const skipRail =
+            (this.isMobile && i % 2 !== 0) ||
             isOnTunnelSegment(seg.id, s.t, 0.015) ||
-            isNearSchoolCrossing(seg.id, s.t, 0.022) ||
-            isNearTollPlaza(seg.id, s.t, 0.022);
+            isNearSchoolCrossing(seg.id, s.t, 0.024) ||
+            isNearTollPlaza(seg.id, s.t, 0.024) ||
+            isNearRoadsideTurnout(seg.id, s.t, s.x, s.z);
           [-1, 1].forEach((side) => {
             const edgeX = s.x + s.nx * side * (ROAD_HALF_WIDTH + 0.9);
             const edgeZ = s.z + s.nz * side * (ROAD_HALF_WIDTH + 0.9);
@@ -977,17 +1510,18 @@ export class TruckSimEngine {
                 midZ + s.nz * side * (ROAD_HALF_WIDTH + 0.85)
               );
               dummy.rotation.set(0, segHeading, 0);
-              dummy.scale.set(1, 1, Math.min(1.6, segLen / 10.6));
+              dummy.scale.set(1, 1, Math.min(2.6, (segLen * (this.isMobile ? 2 : 1)) / 10.6));
               dummy.updateMatrix();
               railInst.setMatrixAt(rIdx++, dummy.matrix);
             }
           });
 
-          if (i > 1 && i < sn - 2 && i % 6 === 0 && lIdx < maxLamps && !isOnTunnelSegment(seg.id, s.t, 0.02)) {
+          const lampStride = this.isMobile ? 10 : 6;
+          if (i > 1 && i < sn - 2 && i % lampStride === 0 && lIdx < maxLamps && !isOnTunnelSegment(seg.id, s.t, 0.02)) {
             const side = lIdx % 2 === 0 ? -1 : 1;
             const lx = s.x + s.nx * side * (ROAD_HALF_WIDTH + 1.85);
             const lz = s.z + s.nz * side * (ROAD_HALF_WIDTH + 1.85);
-            if (!isOnDepotApron(lx, lz)) {
+            if (!isOnDepotApron(lx, lz) && !isNearRoadsideTurnout(seg.id, s.t, lx, lz)) {
               dummy.position.set(lx, 4.0, lz);
               dummy.rotation.set(0, s.heading, 0);
               dummy.scale.set(1, 1, 1);
@@ -1031,119 +1565,239 @@ export class TruckSimEngine {
     headInst.computeBoundingSphere();
     this.scene.add(postInst, railInst, poleInst, armInst, headInst);
 
-    // 2b. Paved Circular Roundabout Plazas with crisp stone fountains, flowers & cypress trees (zero road z-fighting!)
-    const plazaAsphaltMat = new THREE.MeshStandardMaterial({
-      color: 0x3b424e,
-      roughness: 0.86,
-      metalness: 0.08,
-      polygonOffset: true,
-      polygonOffsetFactor: -3,
-      polygonOffsetUnits: -4,
-    });
-    const islandMat = new THREE.MeshStandardMaterial({ color: 0x2f6b2e, roughness: 0.92 });
-    const curbMat = new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.65 });
-    const fountainWaterMat = this.isMobile
-      ? new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.14, metalness: 0.2 })
-      : new THREE.MeshPhysicalMaterial({ color: 0x0ea5e9, roughness: 0.08, metalness: 0.15, clearcoat: 1.0 });
-    const flowerMats = [
-      new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.8 }),
-      new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.8 }),
-      new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.8 }),
-    ];
+    // 2b. Paved Circular Roundabout Plazas with Monumental Atatürk Heykeli, Turkish Flags & Flower Beds
+    const plazaAsphaltMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({
+          color: 0x3b424e,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -4,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x3b424e,
+          roughness: 0.86,
+          metalness: 0.08,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -4,
+        });
+    const islandMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x2f6b2e })
+      : new THREE.MeshStandardMaterial({ color: 0x2f6b2e, roughness: 0.92 });
+    const curbMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xdbe2ea })
+      : new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.65 });
+    const flowerMats = this.isMobile
+      ? [
+          new THREE.MeshLambertMaterial({ color: 0xef4444 }),
+          new THREE.MeshLambertMaterial({ color: 0xf8fafc }),
+          new THREE.MeshLambertMaterial({ color: 0xef4444 }),
+        ]
+      : [
+          new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.8 }),
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.8 }),
+          new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.8 }),
+        ];
+
+    const monumentPlaqueTex = createAtaturkPlaqueTexture(maxAniso);
+    const monumentMedallionTex = createAtaturkPortraitMedallionTexture(maxAniso);
+    const monumentFlagTex = createTurkishFlagTexture();
+    const ataturkMats: {
+      graniteMat: THREE.Material;
+      marbleMat: THREE.Material;
+      bronzeMat: THREE.Material;
+      goldMat: THREE.Material;
+      plaqueMat: THREE.Material;
+      medallionMat: THREE.Material;
+      flameMat: THREE.Material;
+      steelMat: THREE.Material;
+      flagMat: THREE.Material;
+    } = {
+      graniteMat: this.isMobile
+        ? new THREE.MeshLambertMaterial({ color: 0x3f3f46 })
+        : new THREE.MeshStandardMaterial({ color: 0x3f3f46, roughness: 0.80, metalness: 0.12 }),
+      marbleMat: this.isMobile
+        ? new THREE.MeshLambertMaterial({ color: 0xf4f1ea })
+        : new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.48, metalness: 0.08 }),
+      bronzeMat: new THREE.MeshStandardMaterial({
+        color: 0x7c5b37,
+        metalness: 0.68,
+        roughness: 0.30,
+        emissive: 0x261808,
+        emissiveIntensity: 0.20,
+      }),
+      goldMat: new THREE.MeshStandardMaterial({
+        color: 0xd9ab4c,
+        metalness: 0.82,
+        roughness: 0.24,
+        emissive: 0x452d08,
+        emissiveIntensity: 0.18,
+      }),
+      plaqueMat: new THREE.MeshBasicMaterial({
+        map: monumentPlaqueTex,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+      medallionMat: new THREE.MeshBasicMaterial({
+        map: monumentMedallionTex,
+        transparent: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+      flameMat: new THREE.MeshBasicMaterial({ color: 0xfb923c }),
+      steelMat: this.isMobile
+        ? new THREE.MeshLambertMaterial({ color: 0xe2e8f0 })
+        : new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.26, metalness: 0.80 }),
+      flagMat: new THREE.MeshBasicMaterial({ map: monumentFlagTex, side: THREE.DoubleSide }),
+    };
+
     for (const city of CITY_HUBS) {
       const rbGroup = new THREE.Group();
       rbGroup.position.set(city.x, 0, city.z);
 
-      const plaza = new THREE.Mesh(new THREE.CircleGeometry(city.plazaRadius, 40), plazaAsphaltMat);
+      const plaza = new THREE.Mesh(new THREE.CircleGeometry(city.plazaRadius, this.isMobile ? 28 : 40), plazaAsphaltMat);
       plaza.rotation.x = -Math.PI / 2;
       plaza.position.set(0, 0.088, 0);
-      plaza.receiveShadow = true;
+      plaza.receiveShadow = !this.isLowEndMobile;
       rbGroup.add(plaza);
 
-      // Decorative roundabout island with raised white/red curb, flower beds, fountain basin & monument spire
-      const curb = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.8, 0.44, 28), curbMat);
+      // Decorative roundabout island with raised white curb, red-white Turkish flowers & central Atatürk Anıtı
+      const curb = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.8, 0.44, this.isMobile ? 20 : 28), curbMat);
       curb.position.set(0, 0.24, 0);
-      curb.receiveShadow = true;
+      curb.receiveShadow = !this.isLowEndMobile;
       rbGroup.add(curb);
 
-      const island = new THREE.Mesh(new THREE.CylinderGeometry(6.6, 6.8, 0.50, 28), islandMat);
+      const island = new THREE.Mesh(new THREE.CylinderGeometry(6.6, 6.8, 0.50, this.isMobile ? 20 : 28), islandMat);
       island.position.set(0, 0.29, 0);
-      island.receiveShadow = true;
+      island.receiveShadow = !this.isLowEndMobile;
       rbGroup.add(island);
 
-      // Outer ring of colorful Turkish tulips / flower clusters
-      for (let f = 0; f < 10; f++) {
-        const fa = (f / 10) * Math.PI * 2;
-        const fl = new THREE.Mesh(new THREE.DodecahedronGeometry(0.45, 0), flowerMats[f % flowerMats.length]);
+      // Outer ring of Turkish red & white tulips around the Atatürk monument
+      for (let f = 0; f < 12; f++) {
+        const fa = (f / 12) * Math.PI * 2;
+        const fl = new THREE.Mesh(new THREE.DodecahedronGeometry(0.46, 0), flowerMats[f % flowerMats.length]);
         fl.scale.set(1.2, 0.55, 1.2);
-        fl.position.set(Math.sin(fa) * 5.1, 0.62, Math.cos(fa) * 5.1);
+        fl.position.set(Math.sin(fa) * 5.25, 0.62, Math.cos(fa) * 5.25);
         rbGroup.add(fl);
       }
 
-      // Central stone fountain basin + turquoise water + tiered pedestal
-      const basin = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.3, 0.68, 20), curbMat);
-      basin.position.set(0, 0.82, 0);
-      rbGroup.add(basin);
-      const water = new THREE.Mesh(new THREE.CylinderGeometry(2.7, 2.7, 0.16, 20), fountainWaterMat);
-      water.position.set(0, 1.14, 0);
-      rbGroup.add(water);
-      const spoutCol = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.52, 2.1, 12), curbMat);
-      spoutCol.position.set(0, 1.9, 0);
-      rbGroup.add(spoutCol);
-      const topBowl = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 0.45, 0.48, 16), curbMat);
-      topBowl.position.set(0, 2.95, 0);
-      rbGroup.add(topBowl);
-      const jet = new THREE.Mesh(new THREE.ConeGeometry(0.35, 1.4, 8), fountainWaterMat);
-      jet.position.set(0, 3.7, 0);
-      rbGroup.add(jet);
+      // Grand Mustafa Kemal Atatürk Monument in the center of every city square / entrance
+      const outSeg = getOutgoingSegmentFromCity(city.id);
+      const outS = getSegmentSampleAtT(outSeg.segment.id, outSeg.dir === 1 ? 0.06 : 0.94);
+      const mon = this.buildAtaturkMonumentGroup(1.08, true, ataturkMats);
+      mon.position.set(0, 0.52, 0);
+      mon.rotation.y = Math.atan2(outS.x - city.x, outS.z - city.z);
+      rbGroup.add(mon);
 
       this.mergeStaticGroupByMaterial(rbGroup);
       this.scene.add(rbGroup);
       this.registerMobileCullGroup(rbGroup, city.x, city.z, 460);
+      this.addStaticCircleCollider(city.x, city.z, 7.8);
+    }
+
+    // Highway City-Entrance Atatürk Monuments (İstanbul departure + Ankara & İzmir arrival entrances!)
+    const heroMonumentPlacements: Array<{ segmentId: string; t: number; side: number; yawOffset: number; scale: number }> = [
+      { segmentId: BOSPHORUS_SEGMENT_ID, t: 0.102, side: -1, yawOffset: -Math.PI * 0.42, scale: 0.96 },
+      { segmentId: 'kocaeli-ankara', t: 0.905, side: -1, yawOffset: -Math.PI * 0.55, scale: 0.96 },
+      { segmentId: 'bursa-izmir', t: 0.905, side: 1, yawOffset: Math.PI * 0.55, scale: 0.96 },
+    ];
+    const flatZonePad = this.isMobile ? 46 : 28;
+    for (const hm of heroMonumentPlacements) {
+      const sStart = getSegmentSampleAtT(hm.segmentId, hm.t);
+      const lat = hm.side * (ROAD_HALF_WIDTH + 11.8);
+      const ax = sStart.x + sStart.nx * lat;
+      const az = sStart.z + sStart.nz * lat;
+      registerFlatTerrainZone(ax, az, 14 + flatZonePad);
+      const ay = 0.06;
+      const entryGroup = new THREE.Group();
+      entryGroup.position.set(ax, ay, az);
+      entryGroup.rotation.y = sStart.heading + hm.yawOffset;
+
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(9.2, 2.4, 9.2), ataturkMats.marbleMat);
+      pad.position.y = -1.12;
+      pad.receiveShadow = true;
+      entryGroup.add(pad);
+      const mon = this.buildAtaturkMonumentGroup(hm.scale, true, ataturkMats);
+      mon.position.y = 0.08;
+      entryGroup.add(mon);
+
+      this.mergeStaticGroupByMaterial(entryGroup);
+      this.scene.add(entryGroup);
+      this.registerMobileCullGroup(entryGroup, ax, az, 360);
+      this.addStaticBoxCollider(ax, az, 4.6, 4.6, entryGroup.rotation.y);
+      this.landmarkFootprints.push({ x: ax, z: az, r: 12 });
     }
 
     // 4. Upgraded City Hubs: Concrete yards, corrugated warehouses, stacked containers, floodlight towers & truss gantries
-    const concreteMat = new THREE.MeshStandardMaterial({
-      map: createConcreteTexture(maxAniso),
-      color: 0xffffff,
-      roughness: 0.88,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x242e3b, roughness: 0.56, metalness: 0.4 });
+    const concreteMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({
+          map: createConcreteTexture(maxAniso),
+          color: 0xffffff,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: createConcreteTexture(maxAniso),
+          color: 0xffffff,
+          roughness: 0.88,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        });
+    const roofMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x242e3b })
+      : new THREE.MeshStandardMaterial({ color: 0x242e3b, roughness: 0.56, metalness: 0.4 });
     const containerPaletteHex = ['#0f766e', '#b91c1c', '#1d4ed8', '#c26508'];
     const contBumpTex = this.isMobile ? null : createShippingContainerBumpTexture();
     const contShadowTex = createContactShadowTexture();
     const contSideMats = containerPaletteHex.map(
       (hex, idx) =>
-        new THREE.MeshStandardMaterial({
-          map: createShippingContainerTexture(hex, `YKLU 40${idx}819`, false, maxAniso),
-          ...(contBumpTex ? { bumpMap: contBumpTex, bumpScale: 0.08 } : {}),
-          roughness: 0.46,
-          metalness: 0.34,
-        })
+        this.isMobile
+          ? new THREE.MeshLambertMaterial({
+              map: createShippingContainerTexture(hex, `YKLU 40${idx}819`, false, maxAniso),
+            })
+          : new THREE.MeshStandardMaterial({
+              map: createShippingContainerTexture(hex, `YKLU 40${idx}819`, false, maxAniso),
+              ...(contBumpTex ? { bumpMap: contBumpTex, bumpScale: 0.08 } : {}),
+              roughness: 0.46,
+              metalness: 0.34,
+            })
     );
     const contDoorMats = containerPaletteHex.map(
       (hex, idx) =>
-        new THREE.MeshStandardMaterial({
-          map: createShippingContainerTexture(hex, `YKLU 40${idx}819`, true, maxAniso),
-          ...(contBumpTex ? { bumpMap: contBumpTex, bumpScale: 0.07 } : {}),
-          roughness: 0.44,
-          metalness: 0.38,
-        })
+        this.isMobile
+          ? new THREE.MeshLambertMaterial({
+              map: createShippingContainerTexture(hex, `YKLU 40${idx}819`, true, maxAniso),
+            })
+          : new THREE.MeshStandardMaterial({
+              map: createShippingContainerTexture(hex, `YKLU 40${idx}819`, true, maxAniso),
+              ...(contBumpTex ? { bumpMap: contBumpTex, bumpScale: 0.07 } : {}),
+              roughness: 0.44,
+              metalness: 0.38,
+            })
     );
     const contRoofMats = containerPaletteHex.map(
       (hex) =>
-        new THREE.MeshStandardMaterial({
-          color: new THREE.Color(hex).multiplyScalar(0.84),
-          ...(contBumpTex ? { bumpMap: contBumpTex, bumpScale: 0.06 } : {}),
-          roughness: 0.58,
-          metalness: 0.3,
-        })
+        this.isMobile
+          ? new THREE.MeshLambertMaterial({
+              color: new THREE.Color(hex).multiplyScalar(0.84),
+            })
+          : new THREE.MeshStandardMaterial({
+              color: new THREE.Color(hex).multiplyScalar(0.84),
+              ...(contBumpTex ? { bumpMap: contBumpTex, bumpScale: 0.06 } : {}),
+              roughness: 0.58,
+              metalness: 0.3,
+            })
     );
-    const palletMat = new THREE.MeshStandardMaterial({ color: 0xa16e3a, roughness: 0.92 });
-    const steelTrimMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.65 });
+    const palletMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xa16e3a })
+      : new THREE.MeshStandardMaterial({ color: 0xa16e3a, roughness: 0.92 });
+    const steelTrimMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x334155 })
+      : new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.65 });
     const contShadowMat = new THREE.MeshBasicMaterial({
       map: contShadowTex,
       transparent: true,
@@ -1164,16 +1818,21 @@ export class TruckSimEngine {
 
       // Corrugated logistic warehouse + office annex
       const building = new THREE.Group();
-      const facadeMat = new THREE.MeshStandardMaterial({
-        map: createWarehouseWallTexture(city.accentColor, maxAniso),
-        color: 0xffffff,
-        roughness: 0.58,
-        metalness: 0.25,
-      });
+      const facadeMat = this.isMobile
+        ? new THREE.MeshLambertMaterial({
+            map: createWarehouseWallTexture(city.accentColor, maxAniso),
+            color: 0xffffff,
+          })
+        : new THREE.MeshStandardMaterial({
+            map: createWarehouseWallTexture(city.accentColor, maxAniso),
+            color: 0xffffff,
+            roughness: 0.58,
+            metalness: 0.25,
+          });
       const body = new THREE.Mesh(new THREE.BoxGeometry(15, 8.2, 30), facadeMat);
       body.position.y = 4.1;
-      body.castShadow = true;
-      body.receiveShadow = true;
+      body.castShadow = !this.isMobile;
+      body.receiveShadow = !this.isLowEndMobile;
       building.add(body);
 
       const roof = new THREE.Mesh(new THREE.BoxGeometry(15.8, 0.85, 30.8), roofMat);
@@ -1251,6 +1910,9 @@ export class TruckSimEngine {
       this.mergeStaticGroupByMaterial(building);
       this.scene.add(building);
       this.registerMobileCullGroup(building, city.depotPos.x, city.depotPos.z, 520);
+      // Solid colliders for warehouse building & shipping container stacks
+      this.addLocalBoxCollider(city.depotPos.x, city.depotPos.z, city.depotPos.heading, 0, 0, 7.8, 15.2);
+      this.addLocalBoxCollider(city.depotPos.x, city.depotPos.z, city.depotPos.heading, -1.65, 19.2, 2.9, 3.9);
 
       // Overhead steel truss gantry arch over the city's main outgoing highway
       const gantry = new THREE.Group();
@@ -1335,13 +1997,17 @@ export class TruckSimEngine {
 
     // 5. Lush 3-tier Pine / Cypress Trees + Scrub Bushes + Hillside Boulders via InstancedMesh
     const trunkGeo = new THREE.CylinderGeometry(0.26, 0.42, 3.0, 8);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3b24, roughness: 0.94 });
+    const trunkMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x5c3b24 })
+      : new THREE.MeshStandardMaterial({ color: 0x5c3b24, roughness: 0.94 });
     const tier1Geo = new THREE.ConeGeometry(3.2, 5.2, 9);
     const tier2Geo = new THREE.ConeGeometry(2.5, 4.8, 9);
     const tier3Geo = new THREE.ConeGeometry(1.7, 4.2, 8);
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
+    const crownMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xffffff })
+      : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
 
-    const treeCount = this.isMobile ? 180 : 360;
+    const treeCount = this.isLowEndMobile ? 96 : this.isMobile ? 125 : 360;
     const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
     const tier1Inst = new THREE.InstancedMesh(tier1Geo, crownMat, treeCount);
     const tier2Inst = new THREE.InstancedMesh(tier2Geo, crownMat, treeCount);
@@ -1444,8 +2110,10 @@ export class TruckSimEngine {
 
     // Scattered natural boulders along hill slopes
     const rockGeo = new THREE.DodecahedronGeometry(1.8, 0);
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x706c64, roughness: 0.94, metalness: 0.04 });
-    const rockCount = this.isMobile ? 65 : 140;
+    const rockMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x706c64 })
+      : new THREE.MeshStandardMaterial({ color: 0x706c64, roughness: 0.94, metalness: 0.04 });
+    const rockCount = this.isMobile ? 38 : 140;
     const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
     let rPlaced = 0;
     for (let attempt = 0; attempt < 600 && rPlaced < rockCount; attempt++) {
@@ -1469,8 +2137,10 @@ export class TruckSimEngine {
 
     // Low Mediterranean scrub / olive bush clusters across hills
     const bushGeo = new THREE.IcosahedronGeometry(1.3, 1);
-    const bushMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94 });
-    const bushCount = this.isMobile ? 140 : 320;
+    const bushMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xffffff })
+      : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94 });
+    const bushCount = this.isMobile ? 80 : 320;
     const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
     let buPlaced = 0;
     for (let attempt = 0; attempt < 1300 && buPlaced < bushCount; attempt++) {
@@ -1500,8 +2170,10 @@ export class TruckSimEngine {
     // Organic broadleaf trees framing Turkish valleys
     const leafTrunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 4.2, 7);
     const leafGeo = new THREE.IcosahedronGeometry(2.6, 1);
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
-    const broadCount = this.isMobile ? 100 : 200;
+    const leafMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xffffff })
+      : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+    const broadCount = this.isMobile ? 55 : 200;
     const leafTrunkInst = new THREE.InstancedMesh(leafTrunkGeo, trunkMat, broadCount);
     const leafCrownInst = new THREE.InstancedMesh(leafGeo, leafMat, broadCount * 3);
     let bTreePlaced = 0;
@@ -1552,8 +2224,10 @@ export class TruckSimEngine {
     // 5b. Tall Golden-Lit Roadside Plane Tree Boulevards (Çınar Ağaçları) casting dappled shadows across highways!
     const aveTrunkGeo = new THREE.CylinderGeometry(0.24, 0.42, 6.2, 8);
     const aveLeafGeo = new THREE.IcosahedronGeometry(3.2, 1);
-    const aveLeafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84 });
-    const aveMax = this.isMobile ? 70 : 120;
+    const aveLeafMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xffffff })
+      : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84 });
+    const aveMax = this.isMobile ? 48 : 120;
     const aveTrunks = new THREE.InstancedMesh(aveTrunkGeo, trunkMat, aveMax);
     const aveCrowns = new THREE.InstancedMesh(aveLeafGeo, aveLeafMat, aveMax * 3);
     let aTree = 0;
@@ -1625,12 +2299,17 @@ export class TruckSimEngine {
       }
     }
     ridgeGeo.computeVertexNormals();
-    const ridgeMat = new THREE.MeshStandardMaterial({
-      color: 0x5c6676,
-      roughness: 0.96,
-      metalness: 0.02,
-      side: THREE.BackSide,
-    });
+    const ridgeMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({
+          color: 0x5c6676,
+          side: THREE.BackSide,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x5c6676,
+          roughness: 0.96,
+          metalness: 0.02,
+          side: THREE.BackSide,
+        });
     const ridge = new THREE.Mesh(ridgeGeo, ridgeMat);
     ridge.position.y = 60;
     this.scene.add(ridge);
@@ -1638,8 +2317,135 @@ export class TruckSimEngine {
     // 6. Iconic 7-Province Turkey Landmarks, Bosphorus Bridge, Mosques, Towers, Fuel & Wash Stations
     this.buildIstanbulLandmarks();
 
+    // 6b. Re-evaluate terrain vertices AFTER all landmarks register flat ground zones so grass NEVER clips through sidewalks or shop floors!
+    this.rebuildTerrainHeights();
+
+    // 6c. Drivable parked world vehicles (trucks & buses across cities/Mola stops ready to board on foot)
+    this.buildWorldParkedVehicles();
+
     // 7. Ambient AI highway traffic across ALL 9 branching inter-city highways
     this.buildTraffic();
+  }
+
+  private createWorldVehicleLabelTexture(title: string): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 320;
+    c.height = 68;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, c.width, c.height);
+      ctx.fillStyle = 'rgba(10, 15, 23, 0.88)';
+      ctx.beginPath();
+      ctx.roundRect(8, 8, c.width - 16, c.height - 16, 12);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.9)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = '#34d399';
+      ctx.font = 'bold 17px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`[E] BİN · ${title.slice(0, 24)}`, c.width / 2, 34);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  private addWorldParkedVehicle(
+    id: string,
+    truckId: string,
+    paintHex: string,
+    engineTier: number,
+    x: number,
+    z: number,
+    heading: number,
+    isOwnOriginal = false
+  ): void {
+    const spec = getTruckById(truckId);
+    const rig = buildTruckRig(spec, paintHex || spec.defaultColor, {
+      lightweight: true,
+      skipInterior: true,
+    });
+    rig.root.position.set(x, 0.08, z);
+    rig.root.rotation.y = heading;
+    this.scene.add(rig.root);
+
+    const shadowDisc = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.6, spec.vehicleType === 'bus' ? 14.4 : 11.2),
+      new THREE.MeshBasicMaterial({ map: this.contactShadowTex, transparent: true, depthWrite: false, opacity: 0.65 })
+    );
+    shadowDisc.rotation.x = -Math.PI / 2;
+    shadowDisc.rotation.z = -heading;
+    shadowDisc.position.set(x, 0.105, z);
+    this.scene.add(shadowDisc);
+
+    const labelTex = this.createWorldVehicleLabelTexture(`${spec.brand} ${spec.model}`);
+    const labelMat = new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthTest: false });
+    const labelSprite = new THREE.Sprite(labelMat);
+    labelSprite.scale.set(6.4, 1.36, 1);
+    labelSprite.position.set(0, 4.9, 0);
+    labelSprite.visible = false;
+    rig.root.add(labelSprite);
+
+    this.worldVehicles.push({
+      id,
+      truckId: spec.id,
+      paintHex: paintHex || spec.defaultColor,
+      engineTier,
+      x,
+      z,
+      heading,
+      rig,
+      shadowDisc,
+      labelSprite,
+      labelTex,
+      isOwnOriginal,
+    });
+  }
+
+  private buildWorldParkedVehicles(): void {
+    const flatPad = this.isMobile ? 42 : 26;
+    const roadShoulderPlacements: Array<{
+      id: string;
+      truckId: string;
+      paintHex: string;
+      segmentId: string;
+      t: number;
+      side: number;
+    }> = [
+      // Right beside İstanbul departure road so players immediately see & test boarding a coach & V8 truck!
+      { id: 'world-ist-bus', truckId: 'travego-16-shd', paintHex: '#f8fafc', segmentId: BOSPHORUS_SEGMENT_ID, t: 0.088, side: 1 },
+      { id: 'world-ist-v8', truckId: 'nordic-v8-580', paintHex: '#b91c1c', segmentId: BOSPHORUS_SEGMENT_ID, t: 0.072, side: -1 },
+      { id: 'world-koc-bus', truckId: 'tourismo-16-rhd', paintHex: '#0f766e', segmentId: 'kocaeli-ankara', t: 0.14, side: 1 },
+      { id: 'world-bolu-heavy', truckId: 'anatolia-heavy-750', paintHex: '#d97706', segmentId: 'kocaeli-ankara', t: 0.56, side: 1 },
+      { id: 'world-ank-dd', truckId: 'setra-double-deck', paintHex: '#1d4ed8', segmentId: 'kocaeli-ankara', t: 0.92, side: 1 },
+      { id: 'world-brs-aero', truckId: 'bosphorus-aero-540', paintHex: '#2563eb', segmentId: 'istanbul-bursa', t: 0.88, side: -1 },
+      { id: 'world-izm-bus', truckId: 'setra-517-top', paintHex: '#7c2d12', segmentId: 'bursa-izmir', t: 0.86, side: -1 },
+      { id: 'world-esk-titan', truckId: 'titan-west-620', paintHex: '#111827', segmentId: 'ankara-eskisehir', t: 0.88, side: 1 },
+      { id: 'world-kny-maraton', truckId: 'temsa-maraton-13', paintHex: '#dc2626', segmentId: 'ankara-konya', t: 0.86, side: -1 },
+    ];
+
+    const apronMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x3b424e })
+      : new THREE.MeshStandardMaterial({ color: 0x3b424e, roughness: 0.85 });
+
+    for (const wp of roadShoulderPlacements) {
+      const s = getSegmentSampleAtT(wp.segmentId, wp.t);
+      const lat = wp.side * (ROAD_HALF_WIDTH + 6.4);
+      const x = s.x + s.nx * lat;
+      const z = s.z + s.nz * lat;
+      registerFlatTerrainZone(x, z, 14 + flatPad);
+
+      const bayPad = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.4, 17.5), apronMat);
+      bayPad.position.set(x, -0.62, z);
+      bayPad.rotation.y = s.heading;
+      bayPad.receiveShadow = true;
+      this.scene.add(bayPad);
+
+      this.addWorldParkedVehicle(wp.id, wp.truckId, wp.paintHex, 0, x, z, s.heading, false);
+    }
+    this.rebuildTerrainHeights();
   }
 
   private buildIstanbulLandmarks(): void {
@@ -1650,18 +2456,16 @@ export class TruckSimEngine {
     const towerBump = this.isMobile ? null : createIstanbulBuildingBumpTexture('tower');
     const warmBump = this.isMobile ? null : createIstanbulBuildingBumpTexture('warm');
 
-    const aptMat = new THREE.MeshStandardMaterial({
-      map: aptTex,
-      ...(aptBump ? { bumpMap: aptBump, bumpScale: 0.24 } : {}),
-      roughness: 0.80,
-      metalness: 0.05,
-    });
+    const aptMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ map: aptTex })
+      : new THREE.MeshStandardMaterial({
+          map: aptTex,
+          ...(aptBump ? { bumpMap: aptBump, bumpScale: 0.24 } : {}),
+          roughness: 0.80,
+          metalness: 0.05,
+        });
     const towerMat = this.isMobile
-      ? new THREE.MeshStandardMaterial({
-          map: towerTex,
-          roughness: 0.34,
-          metalness: 0.42,
-        })
+      ? new THREE.MeshLambertMaterial({ map: towerTex })
       : new THREE.MeshPhysicalMaterial({
           map: towerTex,
           bumpMap: towerBump ?? undefined,
@@ -1671,24 +2475,44 @@ export class TruckSimEngine {
           clearcoat: 0.45,
           clearcoatRoughness: 0.18,
         });
-    const warmMat = new THREE.MeshStandardMaterial({
-      map: warmTex,
-      ...(warmBump ? { bumpMap: warmBump, bumpScale: 0.24 } : {}),
-      roughness: 0.84,
-      metalness: 0.04,
-    });
+    const warmMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ map: warmTex })
+      : new THREE.MeshStandardMaterial({
+          map: warmTex,
+          ...(warmBump ? { bumpMap: warmBump, bumpScale: 0.24 } : {}),
+          roughness: 0.84,
+          metalness: 0.04,
+        });
     const bldgMats = [aptMat, towerMat, warmMat];
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.86, metalness: 0.1 });
-    const concreteTrimMat = new THREE.MeshStandardMaterial({ color: 0xbec7d1, roughness: 0.82, metalness: 0.06 });
-    const podiumMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.88, metalness: 0.08 });
-    const warmPodiumMat = new THREE.MeshStandardMaterial({ color: 0x6b5a4b, roughness: 0.88, metalness: 0.04 });
-    const metalMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.42, metalness: 0.7 });
-    const solarMat = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.26, metalness: 0.55 });
-    const awningMats = [
-      new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.8 }),
-      new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.8 }),
-      new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.8 }),
-    ];
+    const roofMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x334155 })
+      : new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.86, metalness: 0.1 });
+    const concreteTrimMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xbec7d1 })
+      : new THREE.MeshStandardMaterial({ color: 0xbec7d1, roughness: 0.82, metalness: 0.06 });
+    const podiumMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x475569 })
+      : new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.88, metalness: 0.08 });
+    const warmPodiumMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x6b5a4b })
+      : new THREE.MeshStandardMaterial({ color: 0x6b5a4b, roughness: 0.88, metalness: 0.04 });
+    const metalMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x64748b })
+      : new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.42, metalness: 0.7 });
+    const solarMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x1e3a8a })
+      : new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.26, metalness: 0.55 });
+    const awningMats = this.isMobile
+      ? [
+          new THREE.MeshLambertMaterial({ color: 0x0f766e }),
+          new THREE.MeshLambertMaterial({ color: 0x991b1b }),
+          new THREE.MeshLambertMaterial({ color: 0x1d4ed8 }),
+        ]
+      : [
+          new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.8 }),
+          new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.8 }),
+          new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.8 }),
+        ];
     const beaconRedMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
     const seed = (n: number) => (Math.sin(n * 127.1 + 311.7) * 43758.5453) % 1;
 
@@ -1933,6 +2757,7 @@ export class TruckSimEngine {
       this.mergeStaticGroupByMaterial(mg);
       this.scene.add(mg);
       this.registerMobileCullGroup(mg, mx, mz, 640);
+      this.addStaticBoxCollider(mx, mz, 14.8, 15.8, mg.rotation.y);
     });
 
     // 1b. Ankara Atakule-inspired landmark spire (registered in footprints so nothing clips it!)
@@ -1966,6 +2791,7 @@ export class TruckSimEngine {
       this.mergeStaticGroupByMaterial(towerGroup);
       this.scene.add(towerGroup);
       this.registerMobileCullGroup(towerGroup, atkX, atkZ, 750);
+      this.addStaticCircleCollider(atkX, atkZ, 10.6);
     }
 
     // 1c. Build rich multi-part architectural skylines around EVERY ONE of the 7 Turkish provinces (strict zero-overlap!)
@@ -2102,6 +2928,7 @@ export class TruckSimEngine {
         this.mergeStaticGroupByMaterial(bg);
         this.scene.add(bg);
         this.registerMobileCullGroup(bg, bx, bz, 620);
+        this.addStaticBoxCollider(bx, bz, w * 0.5 + 0.65, d * 0.5 + 0.65, bg.rotation.y);
       }
     }
 
@@ -2137,6 +2964,7 @@ export class TruckSimEngine {
         const leg = new THREE.Mesh(new THREE.BoxGeometry(1.8, 36, 2.2), steelMat);
         leg.position.set(lx, 18, 0);
         tg.add(leg);
+        this.addLocalBoxCollider(sample.x, sample.z, sample.heading, lx, 0, 0.95, 1.15);
       });
       [14, 24, 34].forEach((by) => {
         const beam = new THREE.Mesh(new THREE.BoxGeometry((ROAD_HALF_WIDTH + 2.6) * 2, 1.4, 1.8), steelMat);
@@ -2160,7 +2988,10 @@ export class TruckSimEngine {
     });
 
     // 2. Opet-Inspired YOLPET Service Plazas (Benzinlik + Totem Pylon + Ultramarket)
-    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = Math.min(
+      this.isLowEndMobile ? 4 : this.isMobile ? 6 : 8,
+      this.renderer.capabilities.getMaxAnisotropy()
+    );
     const yolpetCanopyTex = createYolpetCanopyTexture(maxAniso);
     const yolpetTotemTex = createYolpetTotemTexture(maxAniso);
     const yolpetMarketTex = createYolpetMarketTexture(maxAniso);
@@ -2371,6 +3202,17 @@ export class TruckSimEngine {
       this.mergeStaticGroupByMaterial(sg);
       this.scene.add(sg);
       this.registerMobileCullGroup(sg, st.pos.x, st.pos.z, 460);
+      // Register fuel station colliders (ultramarket, price totem, pump islands, canopy columns — driving bays wide open!)
+      this.addLocalBoxCollider(st.pos.x, st.pos.z, st.pos.heading, -8.6, 0, 2.9, 7.3);
+      this.addLocalBoxCollider(st.pos.x, st.pos.z, st.pos.heading, 7.6, 11.4, 1.3, 0.65);
+      [-4.2, 4.2].forEach((pz) => {
+        this.addLocalBoxCollider(st.pos.x, st.pos.z, st.pos.heading, -4.2, pz, 0.85, 1.6);
+      });
+      [-5.1, 5.1].forEach((px) => {
+        [-6.6, 6.6].forEach((pz) => {
+          this.addLocalBoxCollider(st.pos.x, st.pos.z, st.pos.heading, px, pz, 0.45, 0.45);
+        });
+      });
     }
 
     // 3. Automated Glass-and-Steel Truck Wash Tunnels (TIR & DORSE YIKAMA)
@@ -2405,80 +3247,80 @@ export class TruckSimEngine {
       const wg = new THREE.Group();
       wg.position.set(st.pos.x, 0.06, st.pos.z);
       wg.rotation.y = st.pos.heading;
-      this.landmarkFootprints.push({ x: st.pos.x, z: st.pos.z, r: 19 });
+      this.landmarkFootprints.push({ x: st.pos.x, z: st.pos.z, r: 24 });
 
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(13.6, 0.16, 24), fuelPadMat);
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(18.0, 0.16, 30), fuelPadMat);
       pad.position.y = -0.02;
       pad.receiveShadow = true;
       wg.add(pad);
 
       // Wet soapy sheen lane + steel drain grates
-      const wetLane = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 17.5), wetPadMat);
+      const wetLane = new THREE.Mesh(new THREE.PlaneGeometry(8.8, 24.0), wetPadMat);
       wetLane.rotation.x = -Math.PI / 2;
       wetLane.position.y = 0.08;
       wg.add(wetLane);
-      [-1.75, 1.75].forEach((gx) => {
-        const grate = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.04, 15.2), grateMat);
+      [-2.25, 2.25].forEach((gx) => {
+        const grate = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.04, 18.2), grateMat);
         grate.position.set(gx, 0.075, 0);
         wg.add(grate);
       });
 
-      // Entry zone cyan ring & glowing green guide arrows
-      const glow = new THREE.Mesh(new THREE.RingGeometry(4.1, 4.9, 26), washGlowMat);
+      // Entry zone cyan ring & glowing green guide chevrons
+      const glow = new THREE.Mesh(new THREE.RingGeometry(4.8, 5.7, 26), washGlowMat);
       glow.rotation.x = -Math.PI / 2;
       glow.position.y = 0.085;
       wg.add(glow);
-      [-9.2, 9.2].forEach((az) => {
-        const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.7, 1.25, 3), washArrowMat);
+      [-11.8, -8.5, 8.5, 11.8].forEach((az) => {
+        const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.82, 1.35, 3), washArrowMat);
         arrow.rotation.x = az < 0 ? Math.PI / 2 : -Math.PI / 2;
         arrow.position.set(0, 0.14, az);
         wg.add(arrow);
       });
 
-      // Sleek steel-and-glass wash bay tunnel frame
+      // Spacious steel-and-glass wash bay tunnel frame (fits 4.12m tall double-decker coaches & wide rigs!)
       const wRoofGeo = this.isMobile
-        ? new THREE.BoxGeometry(10.2, 1.35, 14.4)
-        : new RoundedBoxGeometry(10.2, 1.35, 14.4, 3, 0.2);
+        ? new THREE.BoxGeometry(12.6, 1.35, 16.4)
+        : new RoundedBoxGeometry(12.6, 1.35, 16.4, 3, 0.2);
       const roof = new THREE.Mesh(wRoofGeo, washArchMat);
-      roof.position.set(0, 6.2, 0);
+      roof.position.set(0, 6.65, 0);
       roof.castShadow = true;
       wg.add(roof);
-      const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(10.4, 0.2, 14.6), yolpetYellowMat);
-      roofTrim.position.set(0, 5.56, 0);
+      const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(12.8, 0.2, 16.6), yolpetYellowMat);
+      roofTrim.position.set(0, 6.02, 0);
       wg.add(roofTrim);
 
       // Front & Back Illuminated Fascia Signs
-      const signF = new THREE.Mesh(new THREE.PlaneGeometry(9.8, 1.3), washSignMat);
-      signF.position.set(0, 6.2, 7.28);
+      const signF = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 1.3), washSignMat);
+      signF.position.set(0, 6.65, 8.28);
       wg.add(signF);
       const signB = signF.clone();
-      signB.position.z = -7.28;
+      signB.position.z = -8.28;
       signB.rotation.y = Math.PI;
       wg.add(signB);
 
-      // Side glass walls with steel structural mullions
-      [-4.6, 4.6].forEach((px) => {
-        const glassWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 5.3, 13.6), glassBoothMat);
-        glassWall.position.set(px, 2.75, 0);
+      // Wide side glass walls with steel structural mullions (±5.8m -> 11.6m exterior width)
+      [-5.8, 5.8].forEach((px) => {
+        const glassWall = new THREE.Mesh(new THREE.BoxGeometry(0.14, 5.8, 15.6), glassBoothMat);
+        glassWall.position.set(px, 3.0, 0);
         wg.add(glassWall);
-        [-6.6, -2.2, 2.2, 6.6].forEach((mz) => {
-          const post = new THREE.Mesh(new THREE.BoxGeometry(0.46, 5.8, 0.46), steelMat);
-          post.position.set(px, 2.9, mz);
+        [-7.4, -2.5, 2.5, 7.4].forEach((mz) => {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.46, 6.3, 0.46), steelMat);
+          post.position.set(px, 3.15, mz);
           wg.add(post);
         });
-        const ledBar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 12.2), yolpetCeilingMat);
-        ledBar.position.set(px * 0.85, 5.4, 0);
+        const ledBar = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 14.2), yolpetCeilingMat);
+        ledBar.position.set(px * 0.88, 5.85, 0);
         wg.add(ledBar);
       });
 
-      // Twin tall spinning vertical cyan/foam brush rollers
-      [-2.9, 2.9].forEach((bx) => {
+      // Twin tall spinning vertical cyan/foam brush rollers pushed wide (±3.5m) for effortless drive-in
+      [-3.5, 3.5].forEach((bx) => {
         const brushGroup = new THREE.Group();
-        brushGroup.position.set(bx, 2.45, 0.4);
-        const core = new THREE.Mesh(new THREE.CylinderGeometry(0.86, 0.86, 4.6, 14), washBrushMat);
+        brushGroup.position.set(bx, 2.65, 0.4);
+        const core = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.84, 4.9, 14), washBrushMat);
         brushGroup.add(core);
-        [-1.3, 0, 1.3].forEach((ry) => {
-          const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 0.92, 0.34, 14), washBrushStripeMat);
+        [-1.4, 0, 1.4].forEach((ry) => {
+          const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 0.34, 14), washBrushStripeMat);
           ring.position.y = ry;
           brushGroup.add(ring);
         });
@@ -2486,15 +3328,15 @@ export class TruckSimEngine {
         this.washRollers.push(brushGroup);
       });
 
-      // Horizontal overhead foam brush gantry roller
+      // Horizontal overhead foam brush gantry roller raised cleanly above 4.12m double-deckers
       const topBrush = new THREE.Group();
-      topBrush.position.set(0, 4.58, -1.8);
+      topBrush.position.set(0, 4.95, -1.8);
       topBrush.userData.axis = 'x';
-      const topCore = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 4.6, 14), washBrushMat);
+      const topCore = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 5.4, 14), washBrushMat);
       topCore.rotation.z = Math.PI / 2;
       topBrush.add(topCore);
-      [-1.4, 0, 1.4].forEach((rx) => {
-        const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.32, 14), washBrushStripeMat);
+      [-1.6, 0, 1.6].forEach((rx) => {
+        const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.64, 0.32, 14), washBrushStripeMat);
         ring.rotation.z = Math.PI / 2;
         ring.position.x = rx;
         topBrush.add(ring);
@@ -2502,20 +3344,25 @@ export class TruckSimEngine {
       wg.add(topBrush);
       this.washRollers.push(topBrush);
 
-      // Glass Operator Control Booth on right side
+      // Glass Operator Control Booth tucked clear on outer right shoulder
       const booth = new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.9, 2.9), steelMat);
-      booth.position.set(5.95, 1.45, 4.1);
+      booth.position.set(7.6, 1.45, 4.1);
       wg.add(booth);
       const bGlass = new THREE.Mesh(new THREE.BoxGeometry(2.38, 1.45, 2.2), glassBoothMat);
-      bGlass.position.set(5.95, 2.0, 4.1);
+      bGlass.position.set(7.6, 2.0, 4.1);
       wg.add(bGlass);
       const bLight = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 0.35), washArrowMat);
-      bLight.position.set(5.95, 3.15, 5.2);
+      bLight.position.set(7.6, 3.15, 5.2);
       wg.add(bLight);
 
       this.mergeStaticGroupByMaterial(wg, new Set<THREE.Object3D>(this.washRollers));
       this.scene.add(wg);
       this.registerMobileCullGroup(wg, st.pos.x, st.pos.z, 460);
+
+      // Outer glass walls + operator booth colliders only (center 9m wash tunnel lane stays completely open!)
+      this.addLocalBoxCollider(st.pos.x, st.pos.z, st.pos.heading, -5.8, 0, 0.45, 7.8);
+      this.addLocalBoxCollider(st.pos.x, st.pos.z, st.pos.heading, 5.8, 0, 0.45, 7.8);
+      this.addLocalBoxCollider(st.pos.x, st.pos.z, st.pos.heading, 7.6, 4.1, 1.25, 1.55);
     }
 
     // 4. Roadside HGS/OGS Toll Plazas, Mola Rest Stop Cafes & City Storefronts
@@ -2534,7 +3381,12 @@ export class TruckSimEngine {
     this.buildWindTurbines();
 
     // 8. Roadside Turkish Kahvehanes (stone walls, cobblestone patio, tea-drinking & tavla-playing dayılar)
-    this.buildKahvehanes(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
+    this.buildKahvehanes(
+      Math.min(
+        this.isLowEndMobile ? 4 : this.isMobile ? 6 : 8,
+        this.renderer.capabilities.getMaxAnisotropy()
+      )
+    );
 
     // 8.5. 3 Turkish Schools (Okul Bahçesi, Turkish flags, crosswalks, uniformed students & schoolyard audio)
     this.buildSchools();
@@ -2612,8 +3464,9 @@ export class TruckSimEngine {
       const wz = s.z + s.nz * def.side * distOff;
       if (isOnDepotApron(wx, wz)) return;
 
+      registerFlatTerrainZone(wx, wz, 24 + (this.isMobile ? 46 : 28));
       this.landmarkFootprints.push({ x: wx, z: wz, r: 22 });
-      const wy = Math.max(0.05, getTerrainHeight(wx, wz));
+      const wy = Math.max(0.06, this.sampleMaxTerrainY(wx, wz, 15) + 0.02);
       const g = new THREE.Group();
       g.position.set(wx, wy, wz);
       const faceRoadYaw = Math.atan2(-s.nx * def.side, -s.nz * def.side);
@@ -2744,6 +3597,13 @@ export class TruckSimEngine {
       this.scene.add(g);
       this.registerMobileCullGroup(g, wx, wz, 460);
       this.schoolPositions.push({ x: wx, z: wz });
+      // School building + perimeter yard walls (6m center front entrance gate stays open)
+      this.addLocalBoxCollider(wx, wz, faceRoadYaw, 0, -5.6, 9.6, 4.8);
+      this.addLocalBoxCollider(wx, wz, faceRoadYaw, 0, -11.7, 15.0, 0.4);
+      this.addLocalBoxCollider(wx, wz, faceRoadYaw, -14.7, 0, 0.4, 11.9);
+      this.addLocalBoxCollider(wx, wz, faceRoadYaw, 14.7, 0, 0.4, 11.9);
+      this.addLocalBoxCollider(wx, wz, faceRoadYaw, -9.2, 11.7, 5.8, 0.45);
+      this.addLocalBoxCollider(wx, wz, faceRoadYaw, 9.2, 11.7, 5.8, 0.45);
 
       const crossGroup = new THREE.Group();
       // Yellow school crosswalk stripes across the highway right in front of the school
@@ -2863,31 +3723,46 @@ export class TruckSimEngine {
   }
 
   private buildCityStreets(): void {
-    const asphaltMat = new THREE.MeshStandardMaterial({
-      color: 0x374151,
-      roughness: 0.86,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    const sidewalkMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 });
+    const asphaltMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({
+          color: 0x374151,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x374151,
+          roughness: 0.86,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        });
+    const sidewalkMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xcbd5e1 })
+      : new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.78 });
     const stripeMat = new THREE.MeshBasicMaterial({
       color: 0xf8fafc,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.6 });
+    const poleMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x334155 })
+      : new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.6 });
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
-    const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9 });
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.14, metalness: 0.7 });
+    const tireMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x111827 })
+      : new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9 });
+    const glassMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x1e293b })
+      : new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.14, metalness: 0.7 });
     const headLightMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
     const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
     const carColors = [0xf8fafc, 0x94a3b8, 0x1e3a8a, 0x991b1b, 0x1f2937, 0xfacc15, 0x0f766e];
     const carMats = carColors.map(
       (c) =>
         this.isMobile
-          ? new THREE.MeshStandardMaterial({ color: c, roughness: 0.32, metalness: 0.35 })
+          ? new THREE.MeshLambertMaterial({ color: c })
           : new THREE.MeshPhysicalMaterial({ color: c, roughness: 0.28, metalness: 0.35, clearcoat: 0.5 })
     );
 
@@ -2898,7 +3773,7 @@ export class TruckSimEngine {
         : new RoundedBoxGeometry(1.85, 0.72, 4.15, 2, 0.12);
       const body = new THREE.Mesh(bodyGeo, mat);
       body.position.y = 0.64;
-      body.castShadow = true;
+      body.castShadow = !this.isMobile;
       car.add(body);
       const cabGeo = this.isMobile
         ? new THREE.BoxGeometry(1.62, 0.62, 2.05)
@@ -3052,9 +3927,13 @@ export class TruckSimEngine {
         this.mergeStaticGroupByMaterial(stGroup);
         this.scene.add(stGroup);
         this.registerMobileCullGroup(stGroup, sx, sz, 450);
-        // Reserve street corridor generously so buildings/parks/windmills never clip onto side streets
+        // Reserve street corridor generously and keep terrain flat beneath side streets
+        const flatPadStreet = this.isMobile ? 46 : 26;
         for (const rOff of [startR + 12, startR + 28, startR + 44, startR + 60]) {
-          this.landmarkFootprints.push({ x: city.x + dx * rOff, z: city.z + dz * rOff, r: 12.5 });
+          const fx = city.x + dx * rOff;
+          const fz = city.z + dz * rOff;
+          this.landmarkFootprints.push({ x: fx, z: fz, r: 12.5 });
+          registerFlatTerrainZone(fx, fz, 14 + flatPadStreet);
         }
       }
     });
@@ -3165,6 +4044,10 @@ export class TruckSimEngine {
       this.mergeStaticGroupByMaterial(tg);
       this.scene.add(tg);
       this.registerMobileCullGroup(tg, s.x, s.z, 460);
+      // Toll booth islands + center divider collider (driving lanes stay wide clear!)
+      this.addLocalBoxCollider(s.x, s.z, s.heading, -(ROAD_HALF_WIDTH + 1.4), 0, 1.1, 4.1);
+      this.addLocalBoxCollider(s.x, s.z, s.heading, 0, 0, 0.65, 4.1);
+      this.addLocalBoxCollider(s.x, s.z, s.heading, ROAD_HALF_WIDTH + 1.4, 0, 1.1, 4.1);
     }
 
     // 2. Mola & Dinlenme Tesisleri (Roadside Rest Stop Cafes with awnings, picnic tables & parked trucks)
@@ -3174,15 +4057,16 @@ export class TruckSimEngine {
       const lateral = rs.side * (ROAD_HALF_WIDTH + 15.5);
       const rx = s.x + s.nx * lateral;
       const rz = s.z + s.nz * lateral;
+      registerFlatTerrainZone(rx, rz, 24 + (this.isMobile ? 46 : 28));
       this.landmarkFootprints.push({ x: rx, z: rz, r: 22 });
-      const ry = getTerrainHeight(rx, rz);
+      const ry = this.sampleMaxTerrainY(rx, rz, 14);
       const rg = new THREE.Group();
-      rg.position.set(rx, Math.max(0.05, ry - 0.1), rz);
+      rg.position.set(rx, Math.max(0.06, ry), rz);
       rg.rotation.y = s.heading;
 
       // Paved rest area apron linking beside the highway shoulder (deep skirt avoids floating corners)
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(19, 2.4, 34), apronMat);
-      pad.position.y = -1.04;
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(19, 2.8, 34), apronMat);
+      pad.position.y = -1.24;
       pad.receiveShadow = true;
       rg.add(pad);
 
@@ -3268,6 +4152,7 @@ export class TruckSimEngine {
       this.mergeStaticGroupByMaterial(rg);
       this.scene.add(rg);
       this.registerMobileCullGroup(rg, rx, rz, 460);
+      this.addLocalBoxCollider(rx, rz, s.heading, bldgX, 0, 3.8, 8.2);
 
       // Register pedestrian promenade along the terrace
       const walkLocalX = frontX - backSign * 3.6;
@@ -3300,16 +4185,17 @@ export class TruckSimEngine {
           return Math.hypot(cx - fp.x, cz - fp.z) < fp.r + 20;
         })) continue;
 
+        registerFlatTerrainZone(cx, cz, 26 + (this.isMobile ? 48 : 30));
         this.landmarkFootprints.push({ x: cx, z: cz, r: 21 });
-        const cy = getTerrainHeight(cx, cz);
+        const cy = this.sampleMaxTerrainY(cx, cz, 16);
         const faceHeading = Math.atan2(city.x - cx, city.z - cz);
         const rowG = new THREE.Group();
-        rowG.position.set(cx, Math.max(0.05, cy - 0.15), cz);
+        rowG.position.set(cx, Math.max(0.08, cy + 0.04), cz);
         rowG.rotation.y = faceHeading;
 
-        // Concrete sidewalk apron in front of the shops
-        const sidewalk = new THREE.Mesh(new THREE.BoxGeometry(30, 0.28, 12.5), concreteMat);
-        sidewalk.position.set(0, 0.05, 1.5);
+        // Deep concrete sidewalk foundation apron in front of and beneath all shops (zero grass clipping!)
+        const sidewalk = new THREE.Mesh(new THREE.BoxGeometry(30.8, 2.8, 13.6), concreteMat);
+        sidewalk.position.set(0, -1.21, 1.4);
         sidewalk.receiveShadow = true;
         rowG.add(sidewalk);
 
@@ -3388,8 +4274,8 @@ export class TruckSimEngine {
           const upperFascia = new THREE.Mesh(new THREE.BoxGeometry(6.8, bH - 2.65, 0.42), wMat);
           upperFascia.position.set(sx, 2.65 + (bH - 2.65) * 0.5, 1.54);
           rowG.add(upperFascia);
-          const shopFloor = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.14, 6.1), intFloorMat);
-          shopFloor.position.set(sx, 0.15, -1.55);
+          const shopFloor = new THREE.Mesh(new THREE.BoxGeometry(6.3, 0.24, 6.2), intFloorMat);
+          shopFloor.position.set(sx, 0.12, -1.55);
           rowG.add(shopFloor);
           const innerBack = new THREE.Mesh(new THREE.BoxGeometry(6.1, 3.2, 0.08), intWallMat);
           innerBack.position.set(sx, 1.75, -4.40);
@@ -3532,6 +4418,9 @@ export class TruckSimEngine {
         this.mergeStaticGroupByMaterial(rowG);
         this.scene.add(rowG);
         this.registerMobileCullGroup(rowG, cx, cz, 450);
+        for (let sIdx = 0; sIdx < 4; sIdx++) {
+          this.addLocalBoxCollider(cx, cz, faceHeading, -10.8 + sIdx * 7.2, -1.6, 3.45, 3.25);
+        }
 
         // Register gentle standing/chatting spot (NO pacing back and forth!)
         const cosH = Math.cos(faceHeading);
@@ -3551,23 +4440,58 @@ export class TruckSimEngine {
   }
 
   private createPersonMesh(shirtHex: number, pantsHex: number, hasVest: boolean, hasCap: boolean): Omit<NpcPerson, 'baseX' | 'baseY' | 'baseZ' | 'dirX' | 'dirZ' | 'span' | 'speed' | 'phase' | 'isWorker' | 'baseHeading'> {
+    if (!this.personGeos) {
+      this.personGeos = {
+        leg: new THREE.BoxGeometry(0.18, 0.72, 0.20),
+        shoe: new THREE.BoxGeometry(0.19, 0.12, 0.30),
+        torso: new THREE.BoxGeometry(0.46, 0.58, 0.26),
+        stripe: new THREE.BoxGeometry(0.48, 0.08, 0.28),
+        sleeve: new THREE.BoxGeometry(0.14, 0.32, 0.14),
+        forearm: new THREE.BoxGeometry(0.12, 0.32, 0.12),
+        head: new THREE.BoxGeometry(0.28, 0.30, 0.28),
+        topCap: new THREE.BoxGeometry(0.30, 0.12, 0.30),
+        topHair: new THREE.BoxGeometry(0.30, 0.10, 0.30),
+        brim: new THREE.BoxGeometry(0.28, 0.04, 0.14),
+      };
+    }
+    if (!this.personSharedMats) {
+      this.personSharedMats = {
+        skin: new THREE.MeshStandardMaterial({ color: 0xe0ac84, roughness: 0.68 }),
+        shoe: new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.9 }),
+        hair: new THREE.MeshStandardMaterial({ color: 0x2a1f18, roughness: 0.9 }),
+        vest: new THREE.MeshStandardMaterial({ color: 0x84cc16, emissive: 0x4d7c0f, emissiveIntensity: 0.25, roughness: 0.55 }),
+        stripe: new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.3 }),
+        capYellow: new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 }),
+        capDark: new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }),
+      };
+    }
+    const getColorMat = (prefix: 's' | 'p', hex: number, roughness: number) => {
+      const key = `${prefix}_${hex}`;
+      let mat = this.personColorMats.get(key);
+      if (!mat) {
+        mat = new THREE.MeshStandardMaterial({ color: hex, roughness });
+        this.personColorMats.set(key, mat);
+      }
+      return mat;
+    };
+
+    const geos = this.personGeos;
+    const shared = this.personSharedMats;
+    const shirtMat = getColorMat('s', shirtHex, 0.85);
+    const pantsMat = getColorMat('p', pantsHex, 0.88);
+    const capMat = hasVest ? shared.capYellow : shared.capDark;
+
     const root = new THREE.Group();
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe0ac84, roughness: 0.68 });
-    const shirtMat = new THREE.MeshStandardMaterial({ color: shirtHex, roughness: 0.85 });
-    const pantsMat = new THREE.MeshStandardMaterial({ color: pantsHex, roughness: 0.88 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.9 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: 0x2a1f18, roughness: 0.9 });
-    const vestMat = new THREE.MeshStandardMaterial({ color: 0x84cc16, emissive: 0x4d7c0f, emissiveIntensity: 0.25, roughness: 0.55 });
-    const capMat = new THREE.MeshStandardMaterial({ color: hasVest ? 0xfacc15 : 0x1e293b, roughness: 0.6 });
+    if (this.isMobile) root.visible = false;
 
     // Legs pivoted at hip height (y = 0.82)
     const makeLeg = (ox: number) => {
       const pivot = new THREE.Group();
       pivot.position.set(ox, 0.82, 0);
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.72, 0.20), pantsMat);
+      const leg = new THREE.Mesh(geos.leg, pantsMat);
       leg.position.y = -0.36;
       pivot.add(leg);
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.12, 0.30), shoeMat);
+      const shoe = new THREE.Mesh(geos.shoe, shared.shoe);
       shoe.position.set(0, -0.76, 0.05);
       pivot.add(shoe);
       root.add(pivot);
@@ -3577,11 +4501,11 @@ export class TruckSimEngine {
     const rightLeg = makeLeg(0.12);
 
     // Torso
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.58, 0.26), hasVest ? vestMat : shirtMat);
+    const torso = new THREE.Mesh(geos.torso, hasVest ? shared.vest : shirtMat);
     torso.position.y = 1.12;
     root.add(torso);
     if (hasVest) {
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.08, 0.28), new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.3 }));
+      const stripe = new THREE.Mesh(geos.stripe, shared.stripe);
       stripe.position.y = 1.02;
       root.add(stripe);
     }
@@ -3590,10 +4514,10 @@ export class TruckSimEngine {
     const makeArm = (ox: number) => {
       const pivot = new THREE.Group();
       pivot.position.set(ox, 1.36, 0);
-      const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.32, 0.14), shirtMat);
+      const sleeve = new THREE.Mesh(geos.sleeve, shirtMat);
       sleeve.position.y = -0.15;
       pivot.add(sleeve);
-      const forearm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.32, 0.12), skinMat);
+      const forearm = new THREE.Mesh(geos.forearm, shared.skin);
       forearm.position.y = -0.44;
       pivot.add(forearm);
       root.add(pivot);
@@ -3603,14 +4527,14 @@ export class TruckSimEngine {
     const rightArm = makeArm(0.31);
 
     // Head + hair/cap
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.30, 0.28), skinMat);
+    const head = new THREE.Mesh(geos.head, shared.skin);
     head.position.y = 1.59;
     root.add(head);
-    const topPiece = new THREE.Mesh(new THREE.BoxGeometry(0.30, hasCap ? 0.12 : 0.10, 0.30), hasCap ? capMat : hairMat);
+    const topPiece = new THREE.Mesh(hasCap ? geos.topCap : geos.topHair, hasCap ? capMat : shared.hair);
     topPiece.position.y = 1.75;
     root.add(topPiece);
     if (hasCap) {
-      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.14), capMat);
+      const brim = new THREE.Mesh(geos.brim, capMat);
       brim.position.set(0, 1.71, 0.17);
       root.add(brim);
     }
@@ -3940,6 +4864,9 @@ export class TruckSimEngine {
         this.mergeStaticGroupByMaterial(mg);
         this.scene.add(mg);
         this.registerMobileCullGroup(mg, nx, nz, 480);
+        for (let ai = 0; ai < 3; ai++) {
+          this.addLocalBoxCollider(nx, nz, faceH, -15 + ai * 15, -13.5, 6.0, 5.0);
+        }
 
         // 4. Bouncing Soccer Ball + Energetic Playing Kids (smaller scale 0.68!)
         const ballWorld = toWorld(pitchX, pitchZ);
@@ -4046,24 +4973,42 @@ export class TruckSimEngine {
     const cobbleTex = createCobblestoneTexture(maxAniso);
     const tavlaTex = createTavlaBoardTexture();
 
-    const stoneMat = new THREE.MeshStandardMaterial({
-      map: stoneTex,
-      roughness: 0.9,
-      metalness: 0.04,
-      ...(this.isMobile ? {} : { bumpMap: stoneTex, bumpScale: 0.18 }),
-    });
-    const cobbleMat = new THREE.MeshStandardMaterial({
-      map: cobbleTex,
-      roughness: 0.88,
-      metalness: 0.04,
-      ...(this.isMobile ? {} : { bumpMap: cobbleTex, bumpScale: 0.14 }),
-    });
-    const terracottaRoofMat = new THREE.MeshStandardMaterial({ color: 0x9a4228, roughness: 0.86, metalness: 0.05 });
-    const trimStoneMat = new THREE.MeshStandardMaterial({ color: 0xd8d0c0, roughness: 0.85 });
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b3e1f, roughness: 0.82 });
-    const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x452611, roughness: 0.84 });
-    const baizeMat = new THREE.MeshStandardMaterial({ color: 0x155e43, roughness: 0.92 });
-    const awningMat = new THREE.MeshStandardMaterial({ color: 0x0f5f47, roughness: 0.78 });
+    const stoneMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ map: stoneTex })
+      : new THREE.MeshStandardMaterial({
+          map: stoneTex,
+          roughness: 0.9,
+          metalness: 0.04,
+          bumpMap: stoneTex,
+          bumpScale: 0.18,
+        });
+    const cobbleMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ map: cobbleTex })
+      : new THREE.MeshStandardMaterial({
+          map: cobbleTex,
+          roughness: 0.88,
+          metalness: 0.04,
+          bumpMap: cobbleTex,
+          bumpScale: 0.14,
+        });
+    const terracottaRoofMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x9a4228 })
+      : new THREE.MeshStandardMaterial({ color: 0x9a4228, roughness: 0.86, metalness: 0.05 });
+    const trimStoneMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xd8d0c0 })
+      : new THREE.MeshStandardMaterial({ color: 0xd8d0c0, roughness: 0.85 });
+    const woodMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x6b3e1f })
+      : new THREE.MeshStandardMaterial({ color: 0x6b3e1f, roughness: 0.82 });
+    const darkWoodMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x452611 })
+      : new THREE.MeshStandardMaterial({ color: 0x452611, roughness: 0.84 });
+    const baizeMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x155e43 })
+      : new THREE.MeshStandardMaterial({ color: 0x155e43, roughness: 0.92 });
+    const awningMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x0f5f47 })
+      : new THREE.MeshStandardMaterial({ color: 0x0f5f47, roughness: 0.78 });
     const windowGlowMat = new THREE.MeshStandardMaterial({
       color: 0xfef3c7,
       emissive: 0xfbbf24,
@@ -4085,6 +5030,55 @@ export class TruckSimEngine {
     const mustacheMat = new THREE.MeshStandardMaterial({ color: 0x262626, roughness: 0.9 });
     const checkerWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 });
     const checkerBlackMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 });
+
+    const cafeAtaturkMats: {
+      graniteMat: THREE.Material;
+      marbleMat: THREE.Material;
+      bronzeMat: THREE.Material;
+      goldMat: THREE.Material;
+      plaqueMat: THREE.Material;
+      medallionMat: THREE.Material;
+      flameMat: THREE.Material;
+      steelMat: THREE.Material;
+      flagMat: THREE.Material;
+    } = {
+      graniteMat: this.isMobile
+        ? new THREE.MeshLambertMaterial({ color: 0x3f3f46 })
+        : new THREE.MeshStandardMaterial({ color: 0x3f3f46, roughness: 0.82, metalness: 0.08 }),
+      marbleMat: trimStoneMat,
+      bronzeMat: new THREE.MeshStandardMaterial({
+        color: 0x6e5338,
+        metalness: 0.62,
+        roughness: 0.34,
+        emissive: 0x201508,
+        emissiveIntensity: 0.16,
+      }),
+      goldMat: new THREE.MeshStandardMaterial({
+        color: 0xd4a64a,
+        metalness: 0.78,
+        roughness: 0.28,
+        emissive: 0x422c07,
+        emissiveIntensity: 0.12,
+      }),
+      plaqueMat: new THREE.MeshBasicMaterial({
+        map: createAtaturkPlaqueTexture(maxAniso),
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+      medallionMat: new THREE.MeshBasicMaterial({
+        map: createAtaturkPortraitMedallionTexture(maxAniso),
+        transparent: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+      flameMat: new THREE.MeshBasicMaterial({ color: 0xfb923c }),
+      steelMat: this.isMobile
+        ? new THREE.MeshLambertMaterial({ color: 0xe2e8f0 })
+        : new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.75 }),
+      flagMat: new THREE.MeshBasicMaterial({ map: createTurkishFlagTexture(), side: THREE.DoubleSide }),
+    };
 
     const kahvehaneDefs = KAHVEHANE_DEFS;
 
@@ -4204,7 +5198,8 @@ export class TruckSimEngine {
       const lateral = def.side * (ROAD_HALF_WIDTH + 17.8);
       const wx = s.x + s.nx * lateral;
       const wz = s.z + s.nz * lateral;
-      const wy = Math.max(0.04, getTerrainHeight(wx, wz) - 0.12);
+      registerFlatTerrainZone(wx, wz, 22 + (this.isMobile ? 46 : 28));
+      const wy = Math.max(0.06, this.sampleMaxTerrainY(wx, wz, 14) + 0.02);
 
       this.kahvehanePositions.push({ x: wx, z: wz });
 
@@ -4217,9 +5212,9 @@ export class TruckSimEngine {
       // So backSign = -def.side puts the stone building away from the road and the patio/awning/sign/dayılar facing the highway!
       const backSign = -def.side;
 
-      // Cobblestone patio slab with raised stone border
-      const patio = new THREE.Mesh(new THREE.BoxGeometry(19.5, 0.28, 22.0), cobbleMat);
-      patio.position.set(0, 0.04, 0);
+      // Cobblestone patio slab with deep skirt foundation so grass never pierces patio stones
+      const patio = new THREE.Mesh(new THREE.BoxGeometry(20.2, 2.6, 22.8), cobbleMat);
+      patio.position.set(0, -1.12, 0);
       patio.receiveShadow = true;
       g.add(patio);
 
@@ -4491,57 +5486,88 @@ export class TruckSimEngine {
       trunk.position.set(frontX - backSign * 5.8, 2.75, 8.2);
       trunk.castShadow = !this.isMobile;
       g.add(trunk);
-      const foliageMat = new THREE.MeshStandardMaterial({ color: 0x3b6e2f, roughness: 0.92 });
+      const foliageMat = this.isMobile
+        ? new THREE.MeshLambertMaterial({ color: 0x3b6e2f })
+        : new THREE.MeshStandardMaterial({ color: 0x3b6e2f, roughness: 0.92 });
       const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(3.2, 1), foliageMat);
       crown.position.set(frontX - backSign * 5.8, 6.2, 8.2);
       crown.castShadow = !this.isMobile;
       g.add(crown);
 
+      // Dedicated Mustafa Kemal Atatürk Monument terrace beside every Kahvehane courtyard facing the highway!
+      const monTerrace = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.8, 5.2), cobbleMat);
+      monTerrace.position.set(frontX - backSign * 5.6, -0.72, -13.2);
+      g.add(monTerrace);
+      const cafeMon = this.buildAtaturkMonumentGroup(0.68, true, cafeAtaturkMats);
+      cafeMon.position.set(frontX - backSign * 5.6, 0.18, -13.2);
+      cafeMon.rotation.y = backSign > 0 ? -Math.PI / 2 : Math.PI / 2;
+      g.add(cafeMon);
+
       this.mergeStaticGroupByMaterial(g, uncleSkipSet);
       this.scene.add(g);
       this.registerMobileCullGroup(g, wx, wz, 460);
+      this.addLocalBoxCollider(wx, wz, s.heading, bldgX, 0, 4.3, 8.0);
+      this.addLocalBoxCollider(wx, wz, s.heading, frontX - backSign * 5.6, -13.2, 2.7, 2.7);
     });
   }
 
   private buildMountainTunnels(): void {
-    const innerConcreteMat = new THREE.MeshStandardMaterial({
-      color: 0x56606f,
-      roughness: 0.9,
-      metalness: 0.04,
-      side: THREE.DoubleSide,
-    });
-    const outerConcreteMat = new THREE.MeshStandardMaterial({
-      color: 0x6f7b8c,
-      roughness: 0.86,
-      metalness: 0.06,
-      side: THREE.DoubleSide,
-    });
-    const portalMat = new THREE.MeshStandardMaterial({
-      color: 0x8692a2,
-      roughness: 0.82,
-      metalness: 0.06,
-      side: THREE.DoubleSide,
-    });
-    const trimMat = new THREE.MeshStandardMaterial({
-      color: 0x9aa6b6,
-      roughness: 0.78,
-      metalness: 0.08,
-    });
-    const curbMat = new THREE.MeshStandardMaterial({
-      color: 0x9ca3af,
-      roughness: 0.88,
-      side: THREE.DoubleSide,
-    });
-    const hillMat = new THREE.MeshStandardMaterial({
-      color: 0x4b6a38,
-      roughness: 0.96,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-    });
-    const fanHousingMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.65 });
-    const strutMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.75 });
+    const innerConcreteMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x56606f, side: THREE.DoubleSide })
+      : new THREE.MeshStandardMaterial({
+          color: 0x56606f,
+          roughness: 0.9,
+          metalness: 0.04,
+          side: THREE.DoubleSide,
+        });
+    const outerConcreteMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x6f7b8c, side: THREE.DoubleSide })
+      : new THREE.MeshStandardMaterial({
+          color: 0x6f7b8c,
+          roughness: 0.86,
+          metalness: 0.06,
+          side: THREE.DoubleSide,
+        });
+    const portalMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x8692a2, side: THREE.DoubleSide })
+      : new THREE.MeshStandardMaterial({
+          color: 0x8692a2,
+          roughness: 0.82,
+          metalness: 0.06,
+          side: THREE.DoubleSide,
+        });
+    const trimMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x9aa6b6 })
+      : new THREE.MeshStandardMaterial({
+          color: 0x9aa6b6,
+          roughness: 0.78,
+          metalness: 0.08,
+        });
+    const curbMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x9ca3af, side: THREE.DoubleSide })
+      : new THREE.MeshStandardMaterial({
+          color: 0x9ca3af,
+          roughness: 0.88,
+          side: THREE.DoubleSide,
+        });
+    const hillMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x4b6a38, side: THREE.DoubleSide })
+      : new THREE.MeshStandardMaterial({
+          color: 0x4b6a38,
+          roughness: 0.96,
+          metalness: 0.0,
+          side: THREE.DoubleSide,
+        });
+    const fanHousingMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x1e293b })
+      : new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.65 });
+    const strutMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0x334155 })
+      : new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.75 });
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
-    const hazardMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5 });
+    const hazardMat = this.isMobile
+      ? new THREE.MeshLambertMaterial({ color: 0xfacc15 })
+      : new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5 });
 
     const rx = ROAD_HALF_WIDTH + 2.4;
     const ry = rx * 0.88;
@@ -4712,16 +5738,18 @@ export class TruckSimEngine {
         samples.push(getSegmentSampleAtT(def.segmentId, t));
       }
 
+      const tunnelGroup = new THREE.Group();
+
       // 1. Seamless continuous inner concrete lining & outer concrete barrel
-      this.scene.add(buildSweptArch(samples, rx, ry, 0.06, innerConcreteMat));
-      this.scene.add(buildSweptArch(samples, rx + wallThick, ry + wallThick * 0.92, -0.6, outerConcreteMat));
+      tunnelGroup.add(buildSweptArch(samples, rx, ry, 0.06, innerConcreteMat));
+      tunnelGroup.add(buildSweptArch(samples, rx + wallThick, ry + wallThick * 0.92, -0.6, outerConcreteMat));
 
       // 2. Seamless grounded side emergency walkways on both edges
-      this.scene.add(buildSweptCurb(samples, -1));
-      this.scene.add(buildSweptCurb(samples, 1));
+      tunnelGroup.add(buildSweptCurb(samples, -1));
+      tunnelGroup.add(buildSweptCurb(samples, 1));
 
       // 3. Closed green mountain embankment tucked strictly behind both portal headwalls
-      this.scene.add(buildClosedHillDome(samples));
+      tunnelGroup.add(buildClosedHillDome(samples));
 
       // 4. Curve-swept flush LED light ribbons directly ON the inner tunnel arch wall (ZERO floating!)
       const buildSweptLightRibbon = (
@@ -4755,9 +5783,14 @@ export class TruckSimEngine {
       };
 
       for (let i = 1; i < ringStations - 1; i += 2) {
-        this.scene.add(buildSweptLightRibbon(samples, i, Math.min(ringStations - 1, i + 1), -1));
-        this.scene.add(buildSweptLightRibbon(samples, i, Math.min(ringStations - 1, i + 1), 1));
+        tunnelGroup.add(buildSweptLightRibbon(samples, i, Math.min(ringStations - 1, i + 1), -1));
+        tunnelGroup.add(buildSweptLightRibbon(samples, i, Math.min(ringStations - 1, i + 1), 1));
       }
+
+      this.mergeStaticGroupByMaterial(tunnelGroup);
+      this.scene.add(tunnelGroup);
+      const midS = samples[Math.floor(samples.length / 2)];
+      this.registerMobileCullGroup(tunnelGroup, midS.x, midS.z, 460);
 
       // Ceiling jet ventilation fans bolted directly into the concrete vault via wide steel anchor plates
       const fanGeo = new THREE.CylinderGeometry(0.56, 0.56, 2.2, 12);
@@ -4872,11 +5905,66 @@ export class TruckSimEngine {
       this.crashParticles.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.6, isSmoke });
     }
 
-    const carCount = this.isLowEndMobile ? 22 : this.isMobile ? 34 : 56;
+    const mergeAtOffsets = (
+      srcGeo: THREE.BufferGeometry,
+      offsets: Array<[number, number, number]>
+    ): THREE.BufferGeometry => {
+      const parts = offsets.map(([ox, oy, oz]) => {
+        const g = srcGeo.clone();
+        g.translate(ox, oy, oz);
+        return g;
+      });
+      const merged = mergeGeometries(parts, false) ?? srcGeo.clone();
+      for (const g of parts) g.dispose();
+      return merged;
+    };
+
+    const archetypeGeos = ([0, 1, 2] as const).map((arch) => {
+      const bodyH = arch === 2 ? 1.55 : arch === 1 ? 0.92 : 0.7;
+      const bodyL = arch === 2 ? 5.6 : arch === 1 ? 4.6 : 4.4;
+      const bodyW = arch === 2 ? 2.1 : 1.92;
+      const bodyGeo = this.isMobile
+        ? new THREE.BoxGeometry(bodyW, bodyH, bodyL)
+        : new RoundedBoxGeometry(bodyW, bodyH, bodyL, 3, 0.14);
+      const cabGeo =
+        arch === 2
+          ? (this.isMobile
+              ? new THREE.BoxGeometry(bodyW * 0.9, 0.72, 0.14)
+              : new RoundedBoxGeometry(bodyW * 0.9, 0.72, 0.14, 2, 0.04))
+          : (this.isMobile
+              ? new THREE.BoxGeometry(bodyW * 0.86, arch === 1 ? 0.74 : 0.6, arch === 1 ? 2.8 : 2.2)
+              : new RoundedBoxGeometry(bodyW * 0.86, arch === 1 ? 0.74 : 0.6, arch === 1 ? 2.8 : 2.2, 3, 0.12));
+      const bumperGeo = new THREE.BoxGeometry(bodyW + 0.04, 0.22, 0.16);
+      const wzOffset = bodyL * 0.31;
+      const wheelOffsets: Array<[number, number, number]> = [
+        [-bodyW * 0.48, 0.34, wzOffset],
+        [bodyW * 0.48, 0.34, wzOffset],
+        [-bodyW * 0.48, 0.34, -wzOffset],
+        [bodyW * 0.48, 0.34, -wzOffset],
+      ];
+      const tiresGeo = mergeAtOffsets(tireGeo, wheelOffsets);
+      const rimsGeo = mergeAtOffsets(rimGeo, wheelOffsets);
+      const hlBase = new THREE.BoxGeometry(0.42, 0.16, 0.08);
+      const hlGeo = mergeAtOffsets(hlBase, [
+        [-bodyW * 0.34, 0.74, bodyL * 0.5 + 0.03],
+        [bodyW * 0.34, 0.74, bodyL * 0.5 + 0.03],
+      ]);
+      hlBase.dispose();
+      const tlBase = new THREE.BoxGeometry(0.46, 0.17, 0.08);
+      const tlGeo = mergeAtOffsets(tlBase, [
+        [-bodyW * 0.34, 0.76, -bodyL * 0.5 - 0.03],
+        [bodyW * 0.34, 0.76, -bodyL * 0.5 - 0.03],
+      ]);
+      tlBase.dispose();
+      return { bodyH, bodyL, bodyW, bodyGeo, cabGeo, bumperGeo, tiresGeo, rimsGeo, hlGeo, tlGeo };
+    });
+
+    const carCount = this.isLowEndMobile ? 16 : this.isMobile ? 24 : 56;
     const baseHighwayCount = 18;
     for (let i = 0; i < carCount; i++) {
       const car = new THREE.Group();
       const archetype = i % 3; // 0 = Sedan, 1 = SUV, 2 = Cargo Delivery Van
+      const ag = archetypeGeos[archetype];
       const paint = this.isMobile
         ? new THREE.MeshStandardMaterial({
             color: archetype === 2 ? 0xe5e7eb : carColors[i % carColors.length],
@@ -4890,58 +5978,33 @@ export class TruckSimEngine {
             clearcoat: 0.9,
           });
 
-      const bodyH = archetype === 2 ? 1.55 : archetype === 1 ? 0.92 : 0.7;
-      const bodyL = archetype === 2 ? 5.6 : archetype === 1 ? 4.6 : 4.4;
-      const bodyW = archetype === 2 ? 2.1 : 1.92;
+      const { bodyH, bodyL, bodyW } = ag;
 
-      const bodyGeo = this.isMobile
-        ? new THREE.BoxGeometry(bodyW, bodyH, bodyL)
-        : new RoundedBoxGeometry(bodyW, bodyH, bodyL, 3, 0.14);
-      const body = new THREE.Mesh(bodyGeo, paint);
+      const body = new THREE.Mesh(ag.bodyGeo, paint);
       body.position.y = archetype === 2 ? 1.15 : 0.72;
       car.add(body);
 
       if (archetype === 0 || archetype === 1) {
         const cabH = archetype === 1 ? 0.74 : 0.6;
-        const cabL = archetype === 1 ? 2.8 : 2.2;
-        const cabGeo = this.isMobile
-          ? new THREE.BoxGeometry(bodyW * 0.86, cabH, cabL)
-          : new RoundedBoxGeometry(bodyW * 0.86, cabH, cabL, 3, 0.12);
-        const cab = new THREE.Mesh(cabGeo, glassM);
+        const cab = new THREE.Mesh(ag.cabGeo, glassM);
         cab.position.set(0, body.position.y + bodyH * 0.5 + cabH * 0.42, archetype === 1 ? -0.35 : -0.18);
         car.add(cab);
       } else {
-        const wsGeo = this.isMobile
-          ? new THREE.BoxGeometry(bodyW * 0.9, 0.72, 0.14)
-          : new RoundedBoxGeometry(bodyW * 0.9, 0.72, 0.14, 2, 0.04);
-        const ws = new THREE.Mesh(wsGeo, glassM);
+        const ws = new THREE.Mesh(ag.cabGeo, glassM);
         ws.position.set(0, 1.56, bodyL * 0.5 - 0.04);
         car.add(ws);
       }
 
-      const bF = new THREE.Mesh(new THREE.BoxGeometry(bodyW + 0.04, 0.22, 0.16), bumperMat);
+      const bF = new THREE.Mesh(ag.bumperGeo, bumperMat);
       bF.position.set(0, 0.45, bodyL * 0.5);
       car.add(bF);
-      const bR = bF.clone();
-      bR.position.z = -bodyL * 0.5;
+      const bR = new THREE.Mesh(ag.bumperGeo, bumperMat);
+      bR.position.set(0, 0.45, -bodyL * 0.5);
       car.add(bR);
 
-      const wzOffset = bodyL * 0.31;
-      [[-bodyW * 0.48, wzOffset], [bodyW * 0.48, wzOffset], [-bodyW * 0.48, -wzOffset], [bodyW * 0.48, -wzOffset]].forEach(([wx, wz]) => {
-        const w = new THREE.Mesh(tireGeo, tireMat);
-        w.position.set(wx, 0.34, wz);
-        car.add(w);
-        const r = new THREE.Mesh(rimGeo, rimMat);
-        r.position.set(wx, 0.34, wz);
-        car.add(r);
-      });
-
-      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 0.08), hlMat);
-      hl.position.set(-bodyW * 0.34, 0.74, bodyL * 0.5 + 0.03);
-      car.add(hl);
-      const hl2 = hl.clone();
-      hl2.position.x = bodyW * 0.34;
-      car.add(hl2);
+      car.add(new THREE.Mesh(ag.tiresGeo, tireMat));
+      car.add(new THREE.Mesh(ag.rimsGeo, rimMat));
+      car.add(new THREE.Mesh(ag.hlGeo, hlMat));
 
       // Per-car glowing brake light material so queued traffic flashes red tail lights!
       const brakeMat = new THREE.MeshStandardMaterial({
@@ -4950,12 +6013,7 @@ export class TruckSimEngine {
         emissiveIntensity: 0.45,
         roughness: 0.35,
       });
-      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.17, 0.08), brakeMat);
-      tl.position.set(-bodyW * 0.34, 0.76, -bodyL * 0.5 - 0.03);
-      car.add(tl);
-      const tl2 = tl.clone();
-      tl2.position.x = bodyW * 0.34;
-      car.add(tl2);
+      car.add(new THREE.Mesh(ag.tlGeo, brakeMat));
 
       // Most cars clustered right inside busy traffic pockets so players ALWAYS see lively traffic & queues!
       const isClusterCar = i >= baseHighwayCount;
@@ -5102,8 +6160,8 @@ export class TruckSimEngine {
       flareOpacity *= 0.35;
     }
 
-    // Dynamic wet asphalt specular response during rain/storm (silky damp look, no blown-out hotspot)
-    if (this.roadMat) {
+    // Dynamic wet asphalt specular response during rain/storm on desktop PBR road
+    if (this.roadMat && 'roughness' in this.roadMat) {
       this.roadMat.roughness = isRain ? 0.39 : isFog ? 0.56 : 0.68;
       this.roadMat.metalness = isRain ? 0.12 : 0.08;
       this.roadMat.envMapIntensity = isRain ? 1.05 : 0.65;
@@ -5137,7 +6195,8 @@ export class TruckSimEngine {
     }
 
     this.scene.background = new THREE.Color(skyHex);
-    this.scene.fog = new THREE.FogExp2(fogHex, fogDensity);
+    const effectiveFogDensity = this.isMobile ? Math.max(fogDensity, 0.00055) : fogDensity;
+    this.scene.fog = new THREE.FogExp2(fogHex, effectiveFogDensity);
     this.sunLight.color.setHex(sunHex);
     this.sunLight.intensity = sunInt;
     this.hemiLight.color.setHex(hemiSky);
@@ -5235,6 +6294,53 @@ export class TruckSimEngine {
     return this.rangeHigh;
   }
 
+  private createNameTagTexture(name: string, accentHex = '#f59e0b', sub?: string): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 256, 64);
+      ctx.fillStyle = 'rgba(10, 15, 24, 0.86)';
+      ctx.beginPath();
+      ctx.roundRect(10, 8, 236, 48, 12);
+      ctx.fill();
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const label = sub ? `${name.slice(0, 13)} · ${sub}` : name.slice(0, 18);
+      ctx.fillText(label, 128, 32);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  private refreshLocalDriverLabel(): void {
+    if (!this.driver) return;
+    if (this.driverLabelSprite) {
+      this.driver.root.remove(this.driverLabelSprite);
+      (this.driverLabelSprite.material as THREE.SpriteMaterial).dispose();
+      this.driverLabelSprite = null;
+    }
+    if (this.driverLabelTex) {
+      this.driverLabelTex.dispose();
+      this.driverLabelTex = null;
+    }
+    const tex = this.createNameTagTexture(this.driverName || 'Kaptan', '#f59e0b');
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const spr = new THREE.Sprite(mat);
+    spr.scale.set(2.5, 0.62, 1);
+    spr.position.set(0, 2.38, 0);
+    this.driver.root.add(spr);
+    this.driverLabelTex = tex;
+    this.driverLabelSprite = spr;
+  }
+
   private rebuildDriverMesh(appearance: DriverAppearance, visible: boolean): void {
     const clean = sanitizeDriverAppearance(appearance);
     this.driverAppearance = clean;
@@ -5242,6 +6348,14 @@ export class TruckSimEngine {
       this.scene.remove(this.driver.root);
       this.driver.dispose();
       this.driver = null;
+    }
+    if (this.driverLabelSprite) {
+      (this.driverLabelSprite.material as THREE.SpriteMaterial).dispose();
+      this.driverLabelSprite = null;
+    }
+    if (this.driverLabelTex) {
+      this.driverLabelTex.dispose();
+      this.driverLabelTex = null;
     }
     const built = buildDriverCharacterMesh(clean);
     built.root.visible = visible;
@@ -5254,6 +6368,7 @@ export class TruckSimEngine {
       }
     });
     this.driver = built;
+    this.refreshLocalDriverLabel();
     this.scene.add(built.root);
   }
 
@@ -5261,24 +6376,197 @@ export class TruckSimEngine {
     this.rebuildDriverMesh(appearance, this.onFoot);
   }
 
+  public setDriverName(name: string): void {
+    const clean = sanitizeDriverName(name, 'Kaptan');
+    if (clean === this.driverName && this.driverLabelSprite) return;
+    this.driverName = clean;
+    this.refreshLocalDriverLabel();
+  }
+
+  public setSelfMpId(id: string | null): void {
+    this.selfMpId = id;
+    if (!id && this.ridingDriverId) {
+      this.exitRemotePassenger();
+    }
+  }
+
   public isOnFoot(): boolean {
     return this.onFoot;
   }
 
+  public getNearBoardableVehicle(): { id: string; name: string; isOwn: boolean; dist: number } | null {
+    if (!this.onFoot) return null;
+    const ownName = `${this.currentTruckSpec.brand} ${this.currentTruckSpec.model}`;
+    const ownDist = Math.hypot(this.driverX - this.physics.x, this.driverZ - this.physics.z);
+    let best: { id: string; name: string; isOwn: boolean; dist: number } | null =
+      ownDist <= 12.5 ? { id: '__own__', name: ownName, isOwn: true, dist: ownDist } : null;
+
+    for (const wv of this.worldVehicles) {
+      const d = Math.hypot(this.driverX - wv.x, this.driverZ - wv.z);
+      if (d <= 11.5 && (!best || d < best.dist)) {
+        const sp = getTruckById(wv.truckId);
+        best = { id: wv.id, name: `${sp.brand} ${sp.model}`, isOwn: Boolean(wv.isOwnOriginal), dist: d };
+      }
+    }
+    return best;
+  }
+
   public getNearTruckToBoard(): boolean {
-    if (!this.onFoot) return false;
-    const dist = Math.hypot(this.driverX - this.physics.x, this.driverZ - this.physics.z);
-    return dist <= 12.5;
+    return Boolean(this.getNearBoardableVehicle());
+  }
+
+  public getNearRemoteToBoard(): { id: string; name: string; truckName: string } | null {
+    if (this.screenState !== 'playing' || this.ridingDriverId) return null;
+    const px = this.onFoot ? this.driverX : this.physics.x;
+    const pz = this.onFoot ? this.driverZ : this.physics.z;
+    const maxDist = this.onFoot ? 12.5 : 14.0;
+    let best: { id: string; name: string; truckName: string; dist: number } | null = null;
+    for (const [id, entry] of this.remoteTrucks) {
+      if (entry.state.onFoot || entry.state.ridingDriverId) continue;
+      const d = Math.hypot(px - entry.curX, pz - entry.curZ);
+      if (d <= maxDist && (!best || d < best.dist)) {
+        const sp = getTruckById(entry.state.truckId);
+        best = { id, name: entry.state.name, truckName: `${sp.brand} ${sp.model}`, dist: d };
+      }
+    }
+    return best ? { id: best.id, name: best.name, truckName: best.truckName } : null;
   }
 
   private setOnFootInternal(next: boolean): void {
     this.onFoot = next;
     if (this.driver) this.driver.root.visible = next;
     if (this.driverShadowMesh) this.driverShadowMesh.visible = next;
+    if (!next) {
+      for (const wv of this.worldVehicles) {
+        wv.labelSprite.visible = false;
+      }
+    }
+  }
+
+  private boardWorldVehicleSlot(slotId: string): boolean {
+    const idx = this.worldVehicles.findIndex((v) => v.id === slotId);
+    if (idx < 0) return false;
+    const target = this.worldVehicles[idx];
+    this.worldVehicles.splice(idx, 1);
+
+    // Park current player vehicle cleanly where it stood so it remains re-boardable
+    const leaveSlotId = this.activeWorldSlotId || '__own_original__';
+    this.addWorldParkedVehicle(
+      leaveSlotId,
+      this.currentTruckSpec.id,
+      this.currentPaintHex,
+      this.currentEngineTier,
+      this.physics.x,
+      this.physics.z,
+      this.physics.heading,
+      leaveSlotId === '__own_original__'
+    );
+
+    // Remove the boarded world rig from static parked pool
+    this.scene.remove(target.rig.root);
+    target.rig.dispose();
+    this.scene.remove(target.shadowDisc);
+    target.shadowDisc.geometry.dispose();
+    (target.shadowDisc.material as THREE.Material).dispose();
+    target.labelTex.dispose();
+    (target.labelSprite.material as THREE.SpriteMaterial).dispose();
+
+    const newSpec = getTruckById(target.truckId);
+    if (newSpec.vehicleType === 'bus' && this.activeJob) {
+      this.cancelJob();
+    }
+    this.activeWorldSlotId = target.isOwnOriginal ? null : target.id;
+    this.physics.x = target.x;
+    this.physics.z = target.z;
+    this.physics.heading = target.heading;
+    this.physics.trailerHeading = target.heading;
+    this.physics.speedMs = 0;
+    this.physics.gear = 0;
+    this.physics.steerAngle = 0;
+    this.handbrakeToggle = false;
+
+    this.applyTruckRigDirect(target.truckId, target.paintHex, target.engineTier);
+    this.setOnFootInternal(false);
+    this.orbitYawOffset = 0;
+    this.orbitPitchOffset = 0.16;
+    this.audio.playGearShift();
+    this.snapCameraImmediate();
+    const vName = `${newSpec.brand} ${newSpec.model}`;
+    this.callbacks.onBoardWorldVehicle?.(target.truckId, target.paintHex, vName, Boolean(target.isOwnOriginal));
+    this.callbacks.onNotice?.(`${vName} aracına bindiniz — iyi yolculuklar!`);
+    this.callbacks.onStateSyncRequest?.();
+    return true;
+  }
+
+  public boardRemotePassenger(driverId: string): boolean {
+    if (this.screenState !== 'playing') return false;
+    const host = this.remoteTrucks.get(driverId);
+    if (!host || host.state.onFoot || host.state.ridingDriverId) {
+      this.callbacks.onNotice?.('Bu sürücü şu an araç kullanmıyor.');
+      return false;
+    }
+    if (this.onFoot) {
+      this.setOnFootInternal(false);
+    } else {
+      this.handbrakeToggle = true;
+      this.physics.speedMs = 0;
+    }
+    this.ridingDriverId = driverId;
+    this.passengerCamView = 'cabin';
+    this.orbitYawOffset = 0;
+    this.orbitPitchOffset = 0.14;
+    this.audio.playGearShift();
+    this.callbacks.onNotice?.(`${host.state.name} aracına yolcu olarak bindiniz! Kamera [C], İn [E]`);
+    this.callbacks.onStateSyncRequest?.();
+    return true;
+  }
+
+  public exitRemotePassenger(): void {
+    if (!this.ridingDriverId) return;
+    const host = this.remoteTrucks.get(this.ridingDriverId);
+    this.ridingDriverId = null;
+
+    if (host) {
+      const hSin = Math.sin(host.curHeading);
+      const hCos = Math.cos(host.curHeading);
+      // Step out cleanly from the right-hand passenger door (-X in truck local space)
+      const rightX = -hCos;
+      const rightZ = hSin;
+      this.driverX = host.curX + rightX * 3.1 + hSin * 1.1;
+      this.driverZ = host.curZ + rightZ * 3.1 + hCos * 1.1;
+      this.driverYaw = host.curHeading - Math.PI * 0.5;
+    } else {
+      const hSin = Math.sin(this.physics.heading);
+      const hCos = Math.cos(this.physics.heading);
+      this.driverX = this.physics.x + hCos * 3.1 + hSin * 1.1;
+      this.driverZ = this.physics.z - hSin * 3.1 + hCos * 1.1;
+      this.driverYaw = this.physics.heading + Math.PI * 0.5;
+    }
+    this.driverY = Math.max(0.06, getTerrainHeight(this.driverX, this.driverZ));
+    this.driverWalkPhase = 0;
+    this.driverMoveSpeed = 0;
+    this.orbitYawOffset = 0;
+    this.orbitPitchOffset = 0.22;
+    this.setOnFootInternal(true);
+    if (this.driver) {
+      this.driver.root.position.set(this.driverX, this.driverY, this.driverZ);
+      this.driver.root.rotation.y = this.driverYaw;
+    }
+    if (this.driverShadowMesh) {
+      this.driverShadowMesh.position.set(this.driverX, this.driverY + 0.04, this.driverZ);
+    }
+    this.audio.playAirBrake();
+    this.callbacks.onNotice?.('Arkadaşının aracından indiniz — yürümek için WASD, kendi aracın için [E].');
+    this.callbacks.onStateSyncRequest?.();
   }
 
   public toggleOnFoot(): boolean {
     if (this.screenState !== 'playing') return this.onFoot;
+
+    if (this.ridingDriverId) {
+      this.exitRemotePassenger();
+      return true;
+    }
 
     if (!this.onFoot) {
       const speedKmh = Math.abs(this.physics.speedMs) * 3.6;
@@ -5313,21 +6601,36 @@ export class TruckSimEngine {
         this.driverShadowMesh.position.set(this.driverX, this.driverY + 0.04, this.driverZ);
       }
       this.audio.playAirBrake();
-      this.callbacks.onNotice?.('Tırdan indiniz — WASD ile yürüyün, Shift ile koşun, [E] ile geri binin.');
+      this.callbacks.onNotice?.('Araçtan indiniz — WASD ile yürüyün, park halindeki araçlara [E] ile binin.');
+      this.callbacks.onStateSyncRequest?.();
       return true;
     }
 
-    // Re-enter truck if close enough
-    if (!this.getNearTruckToBoard()) {
-      this.callbacks.onNotice?.('Tıra binmek için aracınıza biraz daha yaklaşın.');
-      return true;
+    // Re-enter own vehicle OR board nearest parked world vehicle!
+    const nearOwnOrWorld = this.getNearBoardableVehicle();
+    if (nearOwnOrWorld) {
+      if (nearOwnOrWorld.isOwn && nearOwnOrWorld.id === '__own__') {
+        this.setOnFootInternal(false);
+        this.orbitYawOffset = 0;
+        this.orbitPitchOffset = 0.16;
+        this.audio.playGearShift();
+        this.callbacks.onNotice?.(`${nearOwnOrWorld.name} aracına bindiniz — iyi yolculuklar!`);
+        this.callbacks.onStateSyncRequest?.();
+        return false;
+      }
+      if (this.boardWorldVehicleSlot(nearOwnOrWorld.id)) {
+        return false;
+      }
     }
-    this.setOnFootInternal(false);
-    this.orbitYawOffset = 0;
-    this.orbitPitchOffset = 0.16;
-    this.audio.playGearShift();
-    this.callbacks.onNotice?.('Tıra bindiniz — iyi yolculuklar!');
-    return false;
+
+    // If standing beside a friend's truck/bus, let [E] board as passenger too!
+    const nearRemote = this.getNearRemoteToBoard();
+    if (nearRemote && this.boardRemotePassenger(nearRemote.id)) {
+      return false;
+    }
+
+    this.callbacks.onNotice?.('Binmek için bir araca biraz daha yaklaşın.');
+    return true;
   }
 
   private updateOnFoot(dt: number): void {
@@ -5359,20 +6662,38 @@ export class TruckSimEngine {
     this.driverX = Math.max(WORLD_BOUNDS.minX + 60, Math.min(WORLD_BOUNDS.maxX - 60, this.driverX));
     this.driverZ = Math.max(WORLD_BOUNDS.minZ + 60, Math.min(WORLD_BOUNDS.maxZ - 60, this.driverZ));
 
-    // Gentle push-out so the driver never clips straight through their own truck cab
-    const relX = this.driverX - this.physics.x;
-    const relZ = this.driverZ - this.physics.z;
-    const hSin = Math.sin(this.physics.heading);
-    const hCos = Math.cos(this.physics.heading);
-    const localForward = relX * hSin + relZ * hCos;
-    const localSide = relX * hCos - relZ * hSin;
-    const halfW = 1.95;
-    const halfFront = 4.2;
-    const halfBack = this.physics.hasTrailer ? 14.5 : 3.8;
-    if (Math.abs(localSide) < halfW && localForward < halfFront && localForward > -halfBack) {
-      const pushSide = localSide >= 0 ? halfW : -halfW;
-      this.driverX = this.physics.x + hSin * localForward + hCos * pushSide;
-      this.driverZ = this.physics.z + hCos * localForward - hSin * pushSide;
+    // Gentle push-out so the driver never clips straight through their own or world vehicles
+    const pushOutFromVehicle = (vx: number, vz: number, vHeading: number, halfBack: number) => {
+      const relX = this.driverX - vx;
+      const relZ = this.driverZ - vz;
+      const hSin = Math.sin(vHeading);
+      const hCos = Math.cos(vHeading);
+      const localForward = relX * hSin + relZ * hCos;
+      const localSide = relX * hCos - relZ * hSin;
+      const halfW = 1.95;
+      const halfFront = 4.5;
+      if (Math.abs(localSide) < halfW && localForward < halfFront && localForward > -halfBack) {
+        const pushSide = localSide >= 0 ? halfW : -halfW;
+        this.driverX = vx + hSin * localForward + hCos * pushSide;
+        this.driverZ = vz + hCos * localForward - hSin * pushSide;
+      }
+    };
+
+    pushOutFromVehicle(this.physics.x, this.physics.z, this.physics.heading, this.physics.hasTrailer ? 14.5 : 4.5);
+    for (const wv of this.worldVehicles) {
+      const distSq = (this.driverX - wv.x) ** 2 + (this.driverZ - wv.z) ** 2;
+      wv.labelSprite.visible = distSq <= 24 * 24;
+      if (distSq <= 16 * 16) {
+        const sp = getTruckById(wv.truckId);
+        pushOutFromVehicle(wv.x, wv.z, wv.heading, sp.vehicleType === 'bus' ? 6.8 : 4.4);
+      }
+    }
+
+    // Never walk through buildings, monuments, walls, or fuel pumps
+    const walkHit = this.resolveCircleStaticCollisions(this.driverX, this.driverZ, 0.55);
+    if (walkHit.hit) {
+      this.driverX = walkHit.x;
+      this.driverZ = walkHit.z;
     }
 
     // Keep feet planted cleanly on roads, plazas, and rolling hills
@@ -5409,6 +6730,73 @@ export class TruckSimEngine {
     const savedPos = this.camera.position.clone();
     const savedQuat = this.camera.quaternion.clone();
     const savedFov = this.camera.fov;
+
+    if (this.ridingDriverId) {
+      const host = this.remoteTrucks.get(this.ridingDriverId);
+      if (host) {
+        const hostSpec = getTruckById(host.state.truckId);
+        const hostIsBus = hostSpec.vehicleType === 'bus';
+        const hSin = Math.sin(host.curHeading);
+        const hCos = Math.cos(host.curHeading);
+        if (this.passengerCamView === 'cabin') {
+          if (this.camera.near !== 0.12) {
+            this.camera.near = 0.12;
+            this.camera.updateProjectionMatrix();
+          }
+          if (Math.abs(74 - this.camera.fov) > 0.05) {
+            this.camera.fov = 74;
+            this.camera.updateProjectionMatrix();
+          }
+          const eyeLocal = host.rig.cockpitCameraLocalPos;
+          // Mirror across X (-eyeLocal.x) so passenger sits neatly on the right front passenger seat!
+          const passX = -eyeLocal.x * (hostIsBus ? 1.05 : 1.0);
+          const passY = eyeLocal.y;
+          const passZ = eyeLocal.z + 0.06;
+          _camDesired.set(
+            host.curX + passX * hCos + passZ * hSin,
+            passY,
+            host.curZ - passX * hSin + passZ * hCos
+          );
+          const lookYaw = host.curHeading + this.orbitYawOffset;
+          _camTarget.set(
+            _camDesired.x + Math.sin(lookYaw) * 24,
+            _camDesired.y - 2.2,
+            _camDesired.z + Math.cos(lookYaw) * 24
+          );
+          this.camera.position.copy(_camDesired);
+          this.camera.lookAt(_camTarget);
+          return;
+        } else {
+          if (this.camera.near !== 0.5) {
+            this.camera.near = 0.5;
+            this.camera.updateProjectionMatrix();
+          }
+          if (Math.abs(58 - this.camera.fov) > 0.05) {
+            this.camera.fov = 58;
+            this.camera.updateProjectionMatrix();
+          }
+          const dist = hostIsBus ? 18.8 : 13.6;
+          const height = hostIsBus ? 6.0 : 5.0;
+          const yaw = host.curHeading + this.orbitYawOffset * 0.5;
+          _camDesired.set(
+            host.curX - Math.sin(yaw) * dist,
+            height,
+            host.curZ - Math.cos(yaw) * dist
+          );
+          _camTarget.set(
+            host.curX + Math.sin(host.curHeading) * 4.5,
+            2.15,
+            host.curZ + Math.cos(host.curHeading) * 4.5
+          );
+          const damp = 1 - Math.exp(-8.5 * dt);
+          this.camPosCurrent.lerp(_camDesired, damp);
+          this.camLookCurrent.lerp(_camTarget, damp);
+          this.camera.position.copy(this.camPosCurrent);
+          this.camera.lookAt(this.camLookCurrent);
+          return;
+        }
+      }
+    }
 
     if (this.onFoot && this.driver) {
       // Frame the driver standing beside the truck for a crisp hero selfie
@@ -5512,13 +6900,15 @@ export class TruckSimEngine {
       targetPr = Math.min(1, preset.renderScale * this.dynScale);
     } else if (this.isMobile) {
       if (isUltra) {
-        targetPr = Math.min(Math.max(rawDpr, 1.85), 2.5);
+        targetPr = Math.min(Math.max(rawDpr, 1.2), this.isLowEndMobile ? 1.25 : 1.4);
       } else if (isQuality) {
-        targetPr = Math.max(1.45, Math.min(rawDpr, this.isLowEndMobile ? 1.55 : 2.0) * effectiveDynScale);
+        targetPr = Math.max(1.0, Math.min(rawDpr, this.isLowEndMobile ? 1.12 : 1.25) * effectiveDynScale);
       } else if (mode === 'balanced') {
-        targetPr = Math.max(1.25, Math.min(rawDpr, this.isLowEndMobile ? 1.3 : 1.65) * effectiveDynScale);
+        targetPr = this.isLowEndMobile
+          ? 1.0
+          : Math.max(1.0, Math.min(rawDpr, 1.12) * effectiveDynScale);
       } else {
-        targetPr = Math.max(1.0, Math.min(rawDpr, 1.35) * effectiveDynScale);
+        targetPr = 1.0;
       }
     } else {
       const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.25) : 2.0;
@@ -5551,7 +6941,7 @@ export class TruckSimEngine {
       if (this.sunLight) {
         this.sunLight.castShadow = enabled;
         const mapSz = this.isMobile
-          ? (this.isLowEndMobile ? 512 : 1024)
+          ? 512
           : effectiveShadowQ === 'ultra'
             ? 2048
             : 1024;
@@ -5614,7 +7004,7 @@ export class TruckSimEngine {
     this.truckRig.rightMirrorGlassMat.needsUpdate = true;
   }
 
-  public setActiveTruck(truckId: string, paintHex: string, engineTier: number): void {
+  private applyTruckRigDirect(truckId: string, paintHex: string, engineTier: number): void {
     this.currentTruckSpec = getTruckById(truckId);
     this.currentPaintHex = paintHex;
     this.currentEngineTier = engineTier;
@@ -5631,8 +7021,55 @@ export class TruckSimEngine {
     this.physics.fuelL = Math.min(this.physics.fuelL, this.currentTruckSpec.fuelCapacityL);
     if (this.physics.fuelL < 80) this.physics.fuelL = this.currentTruckSpec.fuelCapacityL;
     this.beaconsOn = Boolean(this.currentTruckSpec.defaultBeacon);
-    this.audio.setHornPitch(this.currentTruckSpec.hornPitchHz);
+    this.truckShadowDisc.scale.y = this.currentTruckSpec.vehicleType === 'bus' ? 1.28 : 1.0;
+    this.audio.setVehicleAudioProfile(
+      this.currentTruckSpec.engineSoundProfile ?? 'diesel-euro',
+      engineTier,
+      this.currentTruckSpec.hornPitchHz
+    );
     this.syncTransforms();
+  }
+
+  public setActiveTruck(truckId: string, paintHex: string, engineTier: number): void {
+    this.ownOriginalTruckId = truckId;
+    this.ownOriginalPaintHex = paintHex;
+    this.ownOriginalEngineTier = engineTier;
+    this.activeWorldSlotId = null;
+    const origIdx = this.worldVehicles.findIndex((v) => v.isOwnOriginal || v.id === '__own_original__');
+    if (origIdx >= 0) {
+      const old = this.worldVehicles[origIdx];
+      this.worldVehicles.splice(origIdx, 1);
+      this.scene.remove(old.rig.root);
+      old.rig.dispose();
+      this.scene.remove(old.shadowDisc);
+      old.shadowDisc.geometry.dispose();
+      (old.shadowDisc.material as THREE.Material).dispose();
+      old.labelTex.dispose();
+      (old.labelSprite.material as THREE.SpriteMaterial).dispose();
+    }
+    if (this.ridingDriverId) {
+      this.ridingDriverId = null;
+    }
+    this.applyTruckRigDirect(truckId, paintHex, engineTier);
+  }
+
+  public setSuspensionSettings(settings: SuspensionSettings): void {
+    const heightChanged = settings.height !== this.suspensionSettings.height;
+    this.suspensionSettings = { ...settings };
+    if (heightChanged) {
+      this.audio.playSuspensionAir();
+    }
+  }
+
+  public cycleSuspensionHeight(): SuspensionHeightMode {
+    const order: SuspensionHeightMode[] = ['low', 'normal', 'high'];
+    const idx = order.indexOf(this.suspensionSettings.height);
+    const next = order[(idx + 1) % order.length];
+    this.suspensionSettings = { ...this.suspensionSettings, height: next };
+    this.audio.playSuspensionAir();
+    const label = next === 'low' ? 'Alçak (Spor/Otoyol)' : next === 'high' ? 'Yüksek (Arazi/Rampa)' : 'Normal (Standart)';
+    this.callbacks.onNotice?.(`Havalı Süspansiyon: ${label}`);
+    return next;
   }
 
   public setPaintColor(hex: string): void {
@@ -5666,18 +7103,18 @@ export class TruckSimEngine {
 
   public completeRefuel(): void {
     this.physics.fuelL = this.currentTruckSpec.fuelCapacityL;
-    this.audio.playAirBrake();
+    this.audio.playFuelPumpChime();
   }
 
   public completeWash(): void {
     this.dirtPercent = 0;
     this.lastAppliedDirtInt = 0;
     this.truckRig.applyDirt(0, this.currentPaintHex, this.currentLivery);
-    this.audio.playGearShift();
+    this.audio.playWashCycleSound();
   }
 
   public getNearStationInfo(): NearStationInfo | null {
-    const st = getNearestServiceStation(this.physics.x, this.physics.z, 14.5);
+    const st = getNearestServiceStation(this.physics.x, this.physics.z, 24);
     if (!st) return null;
     if (st.kind === 'fuel') {
       const missing = Math.max(0, this.currentTruckSpec.fuelCapacityL - this.physics.fuelL);
@@ -5698,7 +7135,9 @@ export class TruckSimEngine {
       fuelAtStart: this.physics.fuelL,
     };
 
-    // Spawn truck on the outgoing highway segment headed straight toward destination!
+    const isBus = this.currentTruckSpec.vehicleType === 'bus';
+
+    // Spawn truck or coach on the outgoing highway segment headed straight toward destination!
     const origin = getCityById(job.originCityId);
     const out = getOutgoingSegmentFromCity(origin.id, job.destinationCityId);
     const spawnT = out.dir === 1 ? 0.08 : 0.92;
@@ -5712,7 +7151,7 @@ export class TruckSimEngine {
     this.physics.speedMs = 0;
     this.physics.gear = 0;
     this.physics.steerAngle = 0;
-    this.physics.hasTrailer = true;
+    this.physics.hasTrailer = !isBus;
     this.physics.fuelL = this.currentTruckSpec.fuelCapacityL;
     this.handbrakeToggle = false;
     this.deliveryHoldTimer = 0;
@@ -5720,12 +7159,17 @@ export class TruckSimEngine {
     if (this.trailerRig) {
       this.scene.remove(this.trailerRig.root);
       this.trailerRig.dispose();
+      this.trailerRig = null;
     }
-    this.trailerRig = buildTrailerRig(job.trailerType, job.trailerColor, job.cargoName, {
-      lightweight: this.isLowEndMobile,
-    });
-    this.scene.add(this.trailerRig.root);
-    this.trailerShadowDisc.visible = true;
+    if (!isBus) {
+      this.trailerRig = buildTrailerRig(job.trailerType, job.trailerColor, job.cargoName, {
+        lightweight: this.isLowEndMobile,
+      });
+      this.scene.add(this.trailerRig.root);
+      this.trailerShadowDisc.visible = true;
+    } else {
+      this.trailerShadowDisc.visible = false;
+    }
 
     const dest = getCityById(job.destinationCityId);
     this.deliveryMarkerGroup.position.set(dest.bayPos.x, 0, dest.bayPos.z);
@@ -5786,6 +7230,24 @@ export class TruckSimEngine {
     this.physics.z = s.z + s.nz * laneSign * LANE_OFFSET;
     this.physics.heading = heading;
     this.physics.trailerHeading = heading;
+    this.physics.speedMs = 0;
+    this.physics.gear = 0;
+    this.physics.steerAngle = 0;
+    this.handbrakeToggle = false;
+    this.updateMobileCulling(true);
+    this.syncTransforms();
+    this.snapCameraImmediate();
+  }
+
+  public teleportNearPosition(targetX: number, targetZ: number, targetHeading: number): void {
+    if (this.onFoot) this.setOnFootInternal(false);
+    // Place truck ~15m behind and 4.2m beside target convoy driver so trucks never overlap
+    const sinH = Math.sin(targetHeading);
+    const cosH = Math.cos(targetHeading);
+    this.physics.x = targetX - sinH * 15 + cosH * 4.2;
+    this.physics.z = targetZ - cosH * 15 - sinH * 4.2;
+    this.physics.heading = targetHeading;
+    this.physics.trailerHeading = targetHeading;
     this.physics.speedMs = 0;
     this.physics.gear = 0;
     this.physics.steerAngle = 0;
@@ -5949,6 +7411,7 @@ export class TruckSimEngine {
     name: string;
     truckId: string;
     paintHex: string;
+    cityName: string;
     x: number;
     z: number;
     heading: number;
@@ -5957,12 +7420,22 @@ export class TruckSimEngine {
     brake: boolean;
     leftSignal: boolean;
     rightSignal: boolean;
+    onFoot: boolean;
+    driverX: number;
+    driverZ: number;
+    driverYaw: number;
+    ridingDriverId: string | null;
+    driverAppearance: DriverAppearance;
   } {
     const p = this.physics;
+    const cleanName = sanitizeDriverName(driverName, this.driverName);
+    const activeX = this.onFoot ? this.driverX : p.x;
+    const activeZ = this.onFoot ? this.driverZ : p.z;
     return {
-      name: driverName,
+      name: cleanName,
       truckId: this.currentTruckSpec.id,
       paintHex: this.currentPaintHex,
+      cityName: getNearestCity(activeX, activeZ).name,
       x: p.x,
       z: p.z,
       heading: p.heading,
@@ -5971,19 +7444,25 @@ export class TruckSimEngine {
       brake: p.speedMs <= 0.1 || this.keys.has('KeyS') || this.keys.has('Space') || this.touchInput.brake,
       leftSignal: this.leftSignal || this.hazards,
       rightSignal: this.rightSignal || this.hazards,
+      onFoot: this.onFoot,
+      driverX: this.driverX,
+      driverZ: this.driverZ,
+      driverYaw: this.driverYaw,
+      ridingDriverId: this.ridingDriverId,
+      driverAppearance: this.driverAppearance,
     };
   }
 
-  private createDriverLabelTexture(name: string, speedKmh: number): THREE.CanvasTexture {
+  private createDriverLabelTexture(name: string, speedKmh: number, badgeText?: string): THREE.CanvasTexture {
     const c = document.createElement('canvas');
     c.width = 256;
     c.height = 64;
     const ctx = c.getContext('2d');
     if (ctx) {
       ctx.clearRect(0, 0, 256, 64);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
       ctx.beginPath();
-      ctx.roundRect(12, 8, 232, 46, 12);
+      ctx.roundRect(10, 8, 236, 46, 12);
       ctx.fill();
       ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
       ctx.lineWidth = 3;
@@ -5992,7 +7471,8 @@ export class TruckSimEngine {
       ctx.font = 'bold 20px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${name.slice(0, 14)} · ${Math.round(speedKmh)}`, 128, 32);
+      const tail = badgeText ?? `${Math.round(speedKmh)}`;
+      ctx.fillText(`${name.slice(0, 14)} · ${tail}`, 128, 32);
     }
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -6000,19 +7480,53 @@ export class TruckSimEngine {
   }
 
   public upsertRemotePlayer(p: RemotePlayerState): void {
+    const appear = sanitizeDriverAppearance(p.driverAppearance);
+    const appearKey = JSON.stringify(appear);
     const existing = this.remoteTrucks.get(p.id);
-    if (existing) {
-      const prevSpeed = Math.round(existing.state.speedKmh);
-      const prevName = existing.state.name;
-      existing.state = p;
-      if (Math.round(p.speedKmh) !== prevSpeed || p.name !== prevName) {
-        existing.labelTex.dispose();
-        existing.labelTex = this.createDriverLabelTexture(p.name, p.speedKmh);
-        (existing.labelSprite.material as THREE.SpriteMaterial).map = existing.labelTex;
-        (existing.labelSprite.material as THREE.SpriteMaterial).needsUpdate = true;
-      }
-      return;
+
+    if (this.ridingDriverId === p.id && (p.onFoot || p.ridingDriverId)) {
+      this.exitRemotePassenger();
     }
+
+    if (existing) {
+      if (existing.state.truckId !== p.truckId || existing.state.paintHex !== p.paintHex) {
+        this.removeRemotePlayer(p.id);
+      } else {
+        existing.state = p;
+        const speedRounded = Math.round(p.speedKmh);
+        const modeTag = p.onFoot ? 'Park' : p.ridingDriverId ? 'Yolcu' : `${speedRounded}`;
+        const labelKey = `${p.name}|${modeTag}`;
+        if (labelKey !== existing.lastLabelKey) {
+          existing.lastLabelKey = labelKey;
+          existing.labelTex.dispose();
+          existing.labelTex = this.createDriverLabelTexture(p.name, p.speedKmh, p.onFoot ? 'Park' : undefined);
+          (existing.labelSprite.material as THREE.SpriteMaterial).map = existing.labelTex;
+          (existing.labelSprite.material as THREE.SpriteMaterial).needsUpdate = true;
+
+          existing.driverLabelTex.dispose();
+          existing.driverLabelTex = this.createNameTagTexture(
+            p.name,
+            p.ridingDriverId ? '#38bdf8' : '#10b981',
+            p.ridingDriverId ? 'Yolcu' : 'Yaya'
+          );
+          (existing.driverLabelSprite.material as THREE.SpriteMaterial).map = existing.driverLabelTex;
+          (existing.driverLabelSprite.material as THREE.SpriteMaterial).needsUpdate = true;
+        }
+        if (appearKey !== existing.driverAppearKey) {
+          existing.driverAppearKey = appearKey;
+          const prevVisible = existing.driverRig.root.visible;
+          existing.driverRig.root.remove(existing.driverLabelSprite);
+          this.scene.remove(existing.driverRig.root);
+          existing.driverRig.dispose();
+          existing.driverRig = buildDriverCharacterMesh(appear);
+          existing.driverRig.root.visible = prevVisible;
+          existing.driverRig.root.add(existing.driverLabelSprite);
+          this.scene.add(existing.driverRig.root);
+        }
+        return;
+      }
+    }
+
     const spec = getTruckById(p.truckId);
     const rig = buildTruckRig(spec, p.paintHex || spec.defaultColor, {
       lightweight: true,
@@ -6022,36 +7536,78 @@ export class TruckSimEngine {
     rig.root.rotation.y = p.heading;
     this.scene.add(rig.root);
 
-    const labelTex = this.createDriverLabelTexture(p.name, p.speedKmh);
+    const labelTex = this.createDriverLabelTexture(p.name, p.speedKmh, p.onFoot ? 'Park' : undefined);
     const labelMat = new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthTest: false });
     const labelSprite = new THREE.Sprite(labelMat);
-    labelSprite.scale.set(5.4, 1.35, 1);
+    labelSprite.scale.set(6.2, 1.55, 1);
     labelSprite.position.set(0, 5.2, 0);
     rig.root.add(labelSprite);
 
+    const driverRig = buildDriverCharacterMesh(appear);
+    driverRig.root.visible = Boolean(p.onFoot || p.ridingDriverId);
+    const dx = typeof p.driverX === 'number' ? p.driverX : p.x + 3.0;
+    const dz = typeof p.driverZ === 'number' ? p.driverZ : p.z;
+    const dyaw = typeof p.driverYaw === 'number' ? p.driverYaw : p.heading;
+    driverRig.root.position.set(dx, Math.max(0.06, getTerrainHeight(dx, dz)), dz);
+    driverRig.root.rotation.y = dyaw;
+
+    const driverLabelTex = this.createNameTagTexture(
+      p.name,
+      p.ridingDriverId ? '#38bdf8' : '#10b981',
+      p.ridingDriverId ? 'Yolcu' : 'Yaya'
+    );
+    const dLabelMat = new THREE.SpriteMaterial({ map: driverLabelTex, transparent: true, depthTest: false });
+    const driverLabelSprite = new THREE.Sprite(dLabelMat);
+    driverLabelSprite.scale.set(2.6, 0.65, 1);
+    driverLabelSprite.position.set(0, 2.38, 0);
+    driverRig.root.add(driverLabelSprite);
+    this.scene.add(driverRig.root);
+
+    const modeTag = p.onFoot ? 'Park' : p.ridingDriverId ? 'Yolcu' : `${Math.round(p.speedKmh)}`;
     this.remoteTrucks.set(p.id, {
       rig,
       labelSprite,
       labelTex,
+      driverRig,
+      driverAppearKey: appearKey,
+      driverLabelSprite,
+      driverLabelTex,
       state: p,
       curX: p.x,
       curZ: p.z,
       curHeading: p.heading,
+      curDriverX: dx,
+      curDriverZ: dz,
+      curDriverYaw: dyaw,
+      walkPhase: 0,
       wheelAngle: 0,
+      lastLabelKey: `${p.name}|${modeTag}`,
     });
   }
 
   public removeRemotePlayer(id: string): void {
+    if (this.ridingDriverId === id) {
+      this.ridingDriverId = null;
+      this.exitRemotePassenger();
+    }
     const entry = this.remoteTrucks.get(id);
     if (!entry) return;
     this.scene.remove(entry.rig.root);
     entry.rig.dispose();
     entry.labelTex.dispose();
     (entry.labelSprite.material as THREE.SpriteMaterial).dispose();
+    this.scene.remove(entry.driverRig.root);
+    entry.driverRig.dispose();
+    entry.driverLabelTex.dispose();
+    (entry.driverLabelSprite.material as THREE.SpriteMaterial).dispose();
     this.remoteTrucks.delete(id);
   }
 
   public clearRemotePlayers(): void {
+    if (this.ridingDriverId) {
+      this.ridingDriverId = null;
+      this.setOnFootInternal(false);
+    }
     for (const id of Array.from(this.remoteTrucks.keys())) {
       this.removeRemotePlayer(id);
     }
@@ -6094,21 +7650,36 @@ export class TruckSimEngine {
     if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
       e.preventDefault();
     }
-    if (e.code === 'KeyC') this.cycleCamera();
+    if (e.code === 'KeyC') {
+      if (this.ridingDriverId) {
+        this.passengerCamView = this.passengerCamView === 'cabin' ? 'chase' : 'cabin';
+        this.orbitYawOffset = 0;
+        this.callbacks.onNotice?.(this.passengerCamView === 'cabin' ? 'Kamera: Yolcu Koltuğu' : 'Kamera: Dış Takip');
+      } else {
+        this.cycleCamera();
+      }
+    }
     if (e.code === 'KeyL') this.headlights = !this.headlights;
     if (e.code === 'KeyQ') {
       this.leftSignal = !this.leftSignal;
       if (this.leftSignal) this.rightSignal = false;
     }
     if (e.code === 'KeyE') {
-      if (this.onFoot || Math.abs(this.physics.speedMs) * 3.6 <= 14) {
+      if (this.ridingDriverId || this.onFoot || Math.abs(this.physics.speedMs) * 3.6 <= 14) {
         this.toggleOnFoot();
       } else {
         this.rightSignal = !this.rightSignal;
         if (this.rightSignal) this.leftSignal = false;
       }
     }
-    if (e.code === 'KeyF') this.hazards = !this.hazards;
+    if (e.code === 'KeyF') {
+      const nearFriend = this.getNearRemoteToBoard();
+      if (nearFriend && !this.ridingDriverId) {
+        this.boardRemotePassenger(nearFriend.id);
+      } else {
+        this.hazards = !this.hazards;
+      }
+    }
     if (e.code === 'KeyK') {
       this.physics.cruiseControl = !this.physics.cruiseControl;
       if (this.physics.cruiseControl) {
@@ -6119,6 +7690,7 @@ export class TruckSimEngine {
     if (e.code === 'KeyV') this.wipersOn = !this.wipersOn;
     if (e.code === 'KeyO') this.beaconsOn = !this.beaconsOn;
     if (e.code === 'KeyB') this.retarderOn = !this.retarderOn;
+    if (e.code === 'KeyU') this.cycleSuspensionHeight();
     if (e.code === 'KeyR') this.resetTruckOnRoad();
     if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'BracketRight') && !this.onFoot) {
       this.shiftUpPending = true;
@@ -6204,8 +7776,14 @@ export class TruckSimEngine {
     this.truckRig.root.position.set(p.x, 0.08, p.z);
     this.truckRig.root.rotation.order = 'YXZ';
     this.truckRig.root.rotation.y = p.heading;
-    this.truckRig.root.rotation.x = this.cabPitch;
-    this.truckRig.root.rotation.z = this.cabRoll;
+    this.truckRig.root.rotation.x = 0;
+    this.truckRig.root.rotation.z = 0;
+    this.truckRig.applySuspensionVisual(
+      this.suspension.heave,
+      this.suspension.pitch,
+      this.suspension.roll,
+      this.suspension.rideHeightOffset
+    );
 
     this.truckShadowDisc.position.set(p.x, 0.11, p.z);
     this.truckShadowDisc.rotation.z = -p.heading;
@@ -6240,13 +7818,17 @@ export class TruckSimEngine {
     this.truckRig.cabFlagPivot.rotation.z =
       this.wheelSteerVisual * 0.35 + Math.sin(this.signalTimer * 3.1) * (0.04 + Math.min(0.14, Math.abs(p.speedMs) * 0.005));
 
+    const animateAmbientBg = !this.isLowEndMobile || this.cullFrameCounter % 2 === 0;
+
     // Rotate car wash brush rollers smoothly (culled if wash station hidden on mobile)
-    for (const r of this.washRollers) {
-      if (this.isMobile && r.parent && !r.parent.visible) continue;
-      if (r.userData.axis === 'x') {
-        r.rotation.x += 0.075;
-      } else {
-        r.rotation.y += 0.08;
+    if (animateAmbientBg) {
+      for (const r of this.washRollers) {
+        if (this.isMobile && r.parent && !r.parent.visible) continue;
+        if (r.userData.axis === 'x') {
+          r.rotation.x += 0.075;
+        } else {
+          r.rotation.y += 0.08;
+        }
       }
     }
 
@@ -6284,12 +7866,14 @@ export class TruckSimEngine {
     }
 
     // Rotate giant wind turbines smoothly across Turkish hills (culled beyond 450m on mobile)
-    for (const wt of this.windTurbineRotors) {
-      if (this.isMobile && wt.pivot.parent) {
-        const gp = wt.pivot.parent.position;
-        if (!wt.pivot.parent.visible || Math.abs(gp.x - p.x) > 450 || Math.abs(gp.z - p.z) > 450) continue;
+    if (animateAmbientBg) {
+      for (const wt of this.windTurbineRotors) {
+        if (this.isMobile && wt.pivot.parent) {
+          const gp = wt.pivot.parent.position;
+          if (!wt.pivot.parent.visible || Math.abs(gp.x - p.x) > 450 || Math.abs(gp.z - p.z) > 450) continue;
+        }
+        wt.pivot.rotation.z = tSec * wt.speed + wt.phase;
       }
-      wt.pivot.rotation.z = tSec * wt.speed + wt.phase;
     }
 
     // Animate lively kids playing in neighborhood parks & soccer pitches (hidden & skipped outside 175m on mobile)
@@ -6313,24 +7897,26 @@ export class TruckSimEngine {
     }
 
     // Animate seated Turkish uncles (Dayılar) sipping tea & slapping tavla checkers
-    for (const u of this.cafeUncles) {
-      if (this.isMobile && u.parentGroup && !u.parentGroup.visible) continue;
-      if (u.role === 'tea') {
-        const sip = Math.max(0, Math.sin(tSec * 1.1 + u.phase));
-        u.arm.rotation.x = -sip * 0.95;
-        u.head.rotation.x = -sip * 0.16;
-      } else {
-        const play = Math.sin(tSec * 3.4 + u.phase);
-        u.arm.rotation.x = -0.25 + play * 0.42;
-        u.head.rotation.x = 0.28 + Math.abs(play) * 0.12;
+    if (animateAmbientBg) {
+      for (const u of this.cafeUncles) {
+        if (this.isMobile && u.parentGroup && !u.parentGroup.visible) continue;
+        if (u.role === 'tea') {
+          const sip = Math.max(0, Math.sin(tSec * 1.1 + u.phase));
+          u.arm.rotation.x = -sip * 0.95;
+          u.head.rotation.x = -sip * 0.16;
+        } else {
+          const play = Math.sin(tSec * 3.4 + u.phase);
+          u.arm.rotation.x = -0.25 + play * 0.42;
+          u.head.rotation.x = 0.28 + Math.abs(play) * 0.12;
+        }
       }
-    }
 
-    // Gentle wind wave on Turkish school flags (skipped when school culled on mobile)
-    for (let fi = 0; fi < this.schoolFlags.length; fi++) {
-      const fl = this.schoolFlags[fi];
-      if (this.isMobile && fl.parent && !fl.parent.visible) continue;
-      fl.rotation.y = Math.sin(tSec * 2.6 + fi * 1.3) * 0.16;
+      // Gentle wind wave on Turkish school flags (skipped when school culled on mobile)
+      for (let fi = 0; fi < this.schoolFlags.length; fi++) {
+        const fl = this.schoolFlags[fi];
+        if (this.isMobile && fl.parent && !fl.parent.visible) continue;
+        fl.rotation.y = Math.sin(tSec * 2.6 + fi * 1.3) * 0.16;
+      }
     }
 
     // Animate bouncing neighborhood soccer balls (hidden & skipped outside 175m on mobile)
@@ -6433,13 +8019,15 @@ export class TruckSimEngine {
 
   private snapCameraImmediate(): void {
     const p = this.physics;
+    const isBus = this.currentTruckSpec.vehicleType === 'bus';
     if (this.screenState === 'title') {
       // Heroic front 3/4 angle: truck sits cleanly in right half opposite left-side title lockup
       const angle = p.heading + 0.56;
+      const dist = isBus ? 15.8 : 12.2;
       this.camPosCurrent.set(
-        p.x + Math.sin(angle) * 12.2,
-        3.6,
-        p.z + Math.cos(angle) * 12.2
+        p.x + Math.sin(angle) * dist,
+        isBus ? 4.1 : 3.6,
+        p.z + Math.cos(angle) * dist
       );
       this.camLookCurrent.set(
         p.x - Math.cos(p.heading) * 2.2,
@@ -6447,10 +8035,11 @@ export class TruckSimEngine {
         p.z + Math.sin(p.heading) * 2.2
       );
     } else {
+      const dist = isBus ? 19.2 : 14.5;
       this.camPosCurrent.set(
-        p.x - Math.sin(p.heading) * 14.5,
-        5.4,
-        p.z - Math.cos(p.heading) * 14.5
+        p.x - Math.sin(p.heading) * dist,
+        isBus ? 6.2 : 5.4,
+        p.z - Math.cos(p.heading) * dist
       );
       this.camLookCurrent.set(
         p.x + Math.sin(p.heading) * 6,
@@ -6464,14 +8053,15 @@ export class TruckSimEngine {
 
   private updateCamera(dt: number): void {
     const p = this.physics;
+    const isBus = this.currentTruckSpec.vehicleType === 'bus';
     if (this.screenState === 'title') {
       // Gentle heroic front 3/4 breathing sway around our gleaming flagship truck
       this.titleAngle += dt * 0.16;
-      const radius = 12.2;
+      const radius = isBus ? 15.8 : 12.2;
       const angle = p.heading + 0.62 + Math.sin(this.titleAngle) * 0.14;
       _camDesired.set(
         p.x + Math.sin(angle) * radius,
-        3.2 + Math.sin(this.titleAngle * 0.6) * 0.28,
+        (isBus ? 3.8 : 3.2) + Math.sin(this.titleAngle * 0.6) * 0.28,
         p.z + Math.cos(angle) * radius
       );
       _camTarget.set(
@@ -6543,7 +8133,7 @@ export class TruckSimEngine {
       if (projDirty) this.camera.updateProjectionMatrix();
       _vecA.copy(this.truckRig.cockpitCameraLocalPos);
       _vecA.applyAxisAngle(_vecC.set(0, 1, 0), p.heading);
-      _camDesired.set(p.x + _vecA.x, _vecA.y, p.z + _vecA.z);
+      _camDesired.set(p.x + _vecA.x, _vecA.y + this.suspension.heave + this.suspension.rideHeightOffset, p.z + _vecA.z);
       const lookYaw = p.heading + this.orbitYawOffset;
       _camTarget.set(
         _camDesired.x + Math.sin(lookYaw) * 24,
@@ -6564,7 +8154,7 @@ export class TruckSimEngine {
     if (this.cameraMode === 'hood') {
       _vecA.copy(this.truckRig.hoodCameraLocalPos);
       _vecA.applyAxisAngle(_vecC.set(0, 1, 0), p.heading);
-      _camDesired.set(p.x + _vecA.x, _vecA.y, p.z + _vecA.z);
+      _camDesired.set(p.x + _vecA.x, _vecA.y + this.suspension.heave + this.suspension.rideHeightOffset, p.z + _vecA.z);
       _camTarget.set(
         _camDesired.x + Math.sin(p.heading) * 32,
         _camDesired.y - 0.8,
@@ -6576,7 +8166,7 @@ export class TruckSimEngine {
     }
 
     if (this.cameraMode === 'orbit') {
-      const dist = p.hasTrailer ? 20 : 14;
+      const dist = p.hasTrailer ? 20 : isBus ? 18 : 14;
       const yaw = p.heading + Math.PI + this.orbitYawOffset;
       _camDesired.set(
         p.x + Math.sin(yaw) * dist * Math.cos(this.orbitPitchOffset),
@@ -6585,9 +8175,9 @@ export class TruckSimEngine {
       );
       _camTarget.set(p.x, 2.2, p.z);
     } else {
-      // Classic ETS2 Chase Cam (pulled higher & further back when pulling a trailer)
-      const followDist = p.hasTrailer ? 26.8 : 13.8;
-      const followHeight = p.hasTrailer ? 8.4 : 5.1;
+      // Classic ETS2 Chase Cam (pulled higher & further back for articulated trailer or 14m coach!)
+      const followDist = p.hasTrailer ? 26.8 : isBus ? 19.2 : 13.8;
+      const followHeight = p.hasTrailer ? 8.4 : isBus ? 6.2 : 5.1;
       const yaw = p.heading + this.orbitYawOffset * 0.5;
       _camDesired.set(
         p.x - Math.sin(yaw) * followDist,
@@ -6595,9 +8185,9 @@ export class TruckSimEngine {
         p.z - Math.cos(yaw) * followDist
       );
       _camTarget.set(
-        p.x + Math.sin(p.heading) * (p.hasTrailer ? 2.0 : 6.5),
+        p.x + Math.sin(p.heading) * (p.hasTrailer ? 2.0 : 5.5),
         p.hasTrailer ? 2.0 : 2.15,
-        p.z + Math.cos(p.heading) * (p.hasTrailer ? 2.0 : 6.5)
+        p.z + Math.cos(p.heading) * (p.hasTrailer ? 2.0 : 5.5)
       );
     }
 
@@ -6661,7 +8251,7 @@ export class TruckSimEngine {
       const car = this.trafficCars[i];
       const isFarMobile =
         this.isMobile &&
-        (Math.abs(car.worldX - this.physics.x) > 520 || Math.abs(car.worldZ - this.physics.z) > 520);
+        (Math.abs(car.worldX - this.physics.x) > 340 || Math.abs(car.worldZ - this.physics.z) > 340);
       if (isFarMobile && (i + this.trafficFrameCounter) % 4 !== 0) {
         if (car.mesh.visible) car.mesh.visible = false;
         continue;
@@ -6791,7 +8381,7 @@ export class TruckSimEngine {
 
       car.worldX = baseX + car.hitOffsetX;
       car.worldZ = baseZ + car.hitOffsetZ;
-      const carVisible = !this.isMobile || (Math.abs(car.worldX - this.physics.x) <= 500 && Math.abs(car.worldZ - this.physics.z) <= 500);
+      const carVisible = !this.isMobile || (Math.abs(car.worldX - this.physics.x) <= 340 && Math.abs(car.worldZ - this.physics.z) <= 340);
       if (car.mesh.visible !== carVisible) car.mesh.visible = carVisible;
       const carYaw = (car.dir === 1 ? s.heading : s.heading + Math.PI) + car.hitYaw;
       if (carVisible) {
@@ -6881,26 +8471,107 @@ export class TruckSimEngine {
       (p.mesh.material as THREE.MeshBasicMaterial).opacity = ratio * (p.isSmoke ? 0.52 : 0.95);
     }
 
-    // Smoothly interpolate real-time remote multiplayer trucks
+    // Smoothly interpolate real-time remote multiplayer trucks, pedestrians & seated passengers!
     const lerpF = 1 - Math.exp(-9 * dt);
     const blinkOn = Math.floor(this.signalTimer * 2.2) % 2 === 0;
-    for (const entry of this.remoteTrucks.values()) {
+    for (const [remoteId, entry] of this.remoteTrucks) {
       const target = entry.state;
       entry.curX += (target.x - entry.curX) * lerpF;
       entry.curZ += (target.z - entry.curZ) * lerpF;
       const dYaw = normalizeAngle(target.heading - entry.curHeading);
       entry.curHeading += dYaw * lerpF;
-      entry.rig.root.position.set(entry.curX, 0.08, entry.curZ);
-      entry.rig.root.rotation.y = entry.curHeading;
-      entry.wheelAngle += ((target.speedKmh / 3.6) * dt) / 0.54;
-      for (const w of entry.rig.spinWheels) {
-        w.rotation.x = entry.wheelAngle;
+
+      const isPassenger = Boolean(target.ridingDriverId);
+      entry.rig.root.visible = !isPassenger;
+      if (!isPassenger) {
+        entry.rig.root.position.set(entry.curX, 0.08, entry.curZ);
+        entry.rig.root.rotation.y = entry.curHeading;
+        entry.wheelAngle += ((target.speedKmh / 3.6) * dt) / 0.54;
+        for (const w of entry.rig.spinWheels) {
+          w.rotation.x = entry.wheelAngle;
+        }
+        entry.rig.brakeLightMat.emissiveIntensity = target.brake ? 2.4 : 0.25;
+        const hlI = target.headlights ? 1.8 : 0.1;
+        for (const m of entry.rig.headlightMeshes) m.emissiveIntensity = hlI;
+        entry.rig.leftSignalMat.emissiveIntensity = target.leftSignal && blinkOn ? 2.6 : 0;
+        entry.rig.rightSignalMat.emissiveIntensity = target.rightSignal && blinkOn ? 2.6 : 0;
       }
-      entry.rig.brakeLightMat.emissiveIntensity = target.brake ? 2.4 : 0.25;
-      const hlI = target.headlights ? 1.8 : 0.1;
-      for (const m of entry.rig.headlightMeshes) m.emissiveIntensity = hlI;
-      entry.rig.leftSignalMat.emissiveIntensity = target.leftSignal && blinkOn ? 2.6 : 0;
-      entry.rig.rightSignalMat.emissiveIntensity = target.rightSignal && blinkOn ? 2.6 : 0;
+
+      const dRig = entry.driverRig;
+      if (isPassenger && target.ridingDriverId) {
+        dRig.root.visible = true;
+        // Seat pose inside either our own truck or another remote player's cab/bus
+        let hostX = 0;
+        let hostZ = 0;
+        let hostHeading = 0;
+        let hostSeatLocal = this.truckRig.cockpitCameraLocalPos;
+        let hostValid = false;
+
+        if (this.selfMpId && target.ridingDriverId === this.selfMpId) {
+          hostX = this.physics.x;
+          hostZ = this.physics.z;
+          hostHeading = this.physics.heading;
+          hostSeatLocal = this.truckRig.cockpitCameraLocalPos;
+          hostValid = true;
+        } else {
+          const hostEntry = this.remoteTrucks.get(target.ridingDriverId);
+          if (hostEntry && !hostEntry.state.ridingDriverId) {
+            hostX = hostEntry.curX;
+            hostZ = hostEntry.curZ;
+            hostHeading = hostEntry.curHeading;
+            hostSeatLocal = hostEntry.rig.cockpitCameraLocalPos;
+            hostValid = true;
+          }
+        }
+
+        if (hostValid) {
+          const hSin = Math.sin(hostHeading);
+          const hCos = Math.cos(hostHeading);
+          const seatLX = -hostSeatLocal.x;
+          const seatLY = Math.max(0.4, hostSeatLocal.y - 1.38);
+          const seatLZ = hostSeatLocal.z + 0.08;
+          dRig.root.position.set(
+            hostX + seatLX * hCos + seatLZ * hSin,
+            seatLY,
+            hostZ - seatLX * hSin + seatLZ * hCos
+          );
+          dRig.root.rotation.y = hostHeading;
+          dRig.leftLeg.rotation.x = -Math.PI * 0.45;
+          dRig.rightLeg.rotation.x = -Math.PI * 0.45;
+          dRig.leftArm.rotation.x = -0.35;
+          dRig.rightArm.rotation.x = -0.35;
+        } else {
+          dRig.root.visible = false;
+        }
+      } else if (target.onFoot) {
+        dRig.root.visible = true;
+        const tdx = typeof target.driverX === 'number' ? target.driverX : target.x + 3.0;
+        const tdz = typeof target.driverZ === 'number' ? target.driverZ : target.z;
+        const tdyaw = typeof target.driverYaw === 'number' ? target.driverYaw : target.heading;
+        const moveDist = Math.hypot(tdx - entry.curDriverX, tdz - entry.curDriverZ);
+        entry.curDriverX += (tdx - entry.curDriverX) * lerpF;
+        entry.curDriverZ += (tdz - entry.curDriverZ) * lerpF;
+        entry.curDriverYaw += normalizeAngle(tdyaw - entry.curDriverYaw) * lerpF;
+        if (moveDist > 0.04) {
+          entry.walkPhase += dt * 9.5;
+        } else {
+          entry.walkPhase = 0;
+        }
+        const sw = moveDist > 0.04 ? Math.sin(entry.walkPhase) * 0.52 : 0;
+        dRig.leftLeg.rotation.x = sw;
+        dRig.rightLeg.rotation.x = -sw;
+        dRig.leftArm.rotation.x = -sw * 0.8;
+        dRig.rightArm.rotation.x = sw * 0.8;
+        const dy = Math.max(0.06, getTerrainHeight(entry.curDriverX, entry.curDriverZ));
+        dRig.root.position.set(entry.curDriverX, dy, entry.curDriverZ);
+        dRig.root.rotation.y = entry.curDriverYaw;
+      } else {
+        dRig.root.visible = false;
+        entry.curDriverX = target.x + 3.0;
+        entry.curDriverZ = target.z;
+        entry.curDriverYaw = target.heading;
+      }
+      void remoteId;
     }
   }
 
@@ -6942,15 +8613,22 @@ export class TruckSimEngine {
     this.lastFrameMs = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
-    // One-way shadow trim if a phone sustains heavy slowdown — never resizes WebGL framebuffer mid-drive!
-    if (!this.isSoftwareGl && !this.dynShadowOff && this.signalTimer > 4.0 && rawDt > 0.002 && rawDt < 0.25 && this.screenState === 'playing') {
+    // Dynamic mobile performance guard: drop expensive shadows under ~41 FPS and gently trim oversampled DPR without pixelating
+    if (this.dynScaleCooldown > 0) {
+      this.dynScaleCooldown = Math.max(0, this.dynScaleCooldown - dt);
+    }
+    if (!this.isSoftwareGl && this.signalTimer > 2.0 && rawDt > 0.002 && rawDt < 0.25 && this.screenState === 'playing') {
       const frameMs = rawDt * 1000;
-      this.avgFrameMs = this.avgFrameMs * 0.94 + frameMs * 0.06;
-      if (this.avgFrameMs > 54) {
+      this.avgFrameMs = this.avgFrameMs * 0.90 + frameMs * 0.10;
+      if (!this.dynShadowOff && this.avgFrameMs > 24) {
         this.dynShadowOff = true;
         this.renderer.shadowMap.enabled = false;
         this.sunLight.castShadow = false;
         this.lastAppliedShadowQ = 'off';
+      } else if (this.isMobile && this.dynShadowOff && this.avgFrameMs > 28 && this.dynScale > 0.86 && this.dynScaleCooldown <= 0) {
+        this.dynScale = 0.85;
+        this.dynScaleCooldown = 6;
+        this.applyGraphicsQuality();
       }
     }
 
@@ -6978,7 +8656,14 @@ export class TruckSimEngine {
     const shouldUpdateAudio = now - this.lastAudioUpdateMs >= 50;
     if (shouldUpdateAudio) this.lastAudioUpdateMs = now;
 
-    if (this.screenState === 'playing' && this.onFoot) {
+    if (this.screenState === 'playing' && this.ridingDriverId) {
+      if (shouldUpdateAudio) {
+        this.audio.update(720, 0.05, 0, true, false, false);
+        const rainInt =
+          this.wheelSettings.weather === 'storm' ? 1.0 : this.wheelSettings.weather === 'rain' ? 0.65 : 0;
+        this.audio.updateEnvironmentAudio(rainInt, 0, this.passengerCamView === 'cabin', true);
+      }
+    } else if (this.screenState === 'playing' && this.onFoot) {
       this.updateOnFoot(dt);
       if (shouldUpdateAudio) {
         this.audio.update(680, 0, 0, true, false, this.hazards);
@@ -6988,6 +8673,8 @@ export class TruckSimEngine {
       }
     } else if (this.screenState === 'playing') {
       const hp = getEffectiveHorsepower(this.currentTruckSpec, this.currentEngineTier);
+      const topSpeedBonusKmh =
+        getEffectiveTopSpeedKmh(this.currentTruckSpec, this.currentEngineTier) - this.currentTruckSpec.topSpeedKmh;
       this.physics = stepTruckPhysics(
         this.physics,
         {
@@ -6999,6 +8686,7 @@ export class TruckSimEngine {
           shiftDown: this.shiftDownPending,
           directGear: this.directGearPending,
           cargoWeightTons: this.activeJob?.job.weightTons ?? 16,
+          topSpeedBonusKmh,
         },
         this.currentTruckSpec,
         hp,
@@ -7023,16 +8711,73 @@ export class TruckSimEngine {
       }
       this.prevThrottle = liveInput.throttle;
 
-      // Realistic cab pitch (braking dive / acceleration squat) & corner roll suspension
+      // Real spring-damper air suspension simulation (ECAS ride height + pitch/roll/heave)
       const accelMs2 = (this.physics.speedMs - this.prevSpeedMs) / Math.max(0.008, dt);
       this.prevSpeedMs = this.physics.speedMs;
-      const clampedAccel = Math.max(-10, Math.min(8, accelMs2));
-      const targetPitch = -clampedAccel * 0.0052;
-      const lateralForce = Math.max(-1, Math.min(1, liveInput.steer * (Math.abs(this.physics.speedMs) / 22)));
-      const targetRoll = -lateralForce * 0.032;
-      const suspDamp = 1 - Math.exp(-8.5 * dt);
-      this.cabPitch += (targetPitch - this.cabPitch) * suspDamp;
-      this.cabRoll += (targetRoll - this.cabRoll) * suspDamp;
+      this.suspension = stepSuspensionPhysics(this.suspension, {
+        accelMs2,
+        steerAngle: liveInput.steer,
+        speedMs: this.physics.speedMs,
+        offRoad,
+        roadTimeSec: this.signalTimer,
+        heightMode: this.suspensionSettings.height,
+        stiffnessMode: this.suspensionSettings.stiffness,
+        gearShifted: this.physics.gear !== prevGear && this.physics.gear !== 0,
+        isBus: this.currentTruckSpec.vehicleType === 'bus',
+        dt,
+      });
+      this.cabPitch = this.suspension.pitch;
+      this.cabRoll = this.suspension.roll;
+
+      // Multi-spine building, roundabout, monument & fuel-island static collision resolution (zero pass-through!)
+      const hSin = Math.sin(this.physics.heading);
+      const hCos = Math.cos(this.physics.heading);
+      const spineOffsets =
+        this.currentTruckSpec.vehicleType === 'bus' ? [4.9, 1.8, -1.6, -4.8] : [2.4, 0, -2.2];
+      let hitAnyStatic = false;
+      for (const sOff of spineOffsets) {
+        const sx = this.physics.x + hSin * sOff;
+        const sz = this.physics.z + hCos * sOff;
+        const res = this.resolveCircleStaticCollisions(sx, sz, 1.38);
+        if (res.hit) {
+          const dx = res.x - sx;
+          const dz = res.z - sz;
+          this.physics.x += dx;
+          this.physics.z += dz;
+          const vn = this.physics.speedMs * (hSin * res.nx + hCos * res.nz);
+          if (vn < 0) {
+            this.physics.speedMs *= 0.45;
+          }
+          hitAnyStatic = true;
+        }
+      }
+      if (this.physics.hasTrailer) {
+        const hitchX = this.physics.x + hSin * this.truckRig.hitchLocalZ;
+        const hitchZ = this.physics.z + hCos * this.truckRig.hitchLocalZ;
+        const tSin = Math.sin(this.physics.trailerHeading);
+        const tCos = Math.cos(this.physics.trailerHeading);
+        for (const tOff of [-2.4, -6.4, -10.4]) {
+          const tx = hitchX + tSin * tOff;
+          const tz = hitchZ + tCos * tOff;
+          const res = this.resolveCircleStaticCollisions(tx, tz, 1.38);
+          if (res.hit) {
+            this.physics.x += res.x - tx;
+            this.physics.z += res.z - tz;
+            this.physics.speedMs *= 0.65;
+            hitAnyStatic = true;
+          }
+        }
+      }
+      if (hitAnyStatic && this.hitCooldown <= 0 && Math.abs(this.physics.speedMs) > 3.2) {
+        const impact = Math.min(1.6, Math.abs(this.physics.speedMs) / 14);
+        const dmgMult = 1 - (this.currentTruckSpec.damageResistance ?? 0);
+        this.physics.damage = Math.min(100, this.physics.damage + (1.6 + impact * 2.4) * dmgMult);
+        this.suspension.pitch -= 0.03 * impact;
+        this.shakeTrauma = Math.max(this.shakeTrauma, Math.min(0.85, 0.35 + impact * 0.3));
+        this.hitCooldown = 0.55;
+        this.audio.playImpact(impact);
+        if (this.wheelSettings.ffbEnabled) this.triggerFfbTest();
+      }
 
       // Soft guardrail barrier outside city plazas & depot aprons + outer map clamp
       const outerLimit = ROAD_HALF_WIDTH + (onApron || roadInfo.inPlaza ? 32 : 11);
@@ -7046,22 +8791,8 @@ export class TruckSimEngine {
           this.physics.speedMs *= 0.62;
           this.shakeTrauma = 0.65;
           this.hitCooldown = 0.8;
-          this.audio.playImpact();
+          this.audio.playImpact(0.95);
           if (this.wheelSettings.ffbEnabled) this.triggerFfbTest();
-        }
-      }
-      // Soft collision around every city's central roundabout fountain island (never drive onto the grass!)
-      for (const city of CITY_HUBS) {
-        const dx = this.physics.x - city.x;
-        const dz = this.physics.z - city.z;
-        const dist = Math.hypot(dx, dz);
-        const minR = 8.4;
-        if (dist < minR && dist > 0.01) {
-          const pushX = dx / dist;
-          const pushZ = dz / dist;
-          this.physics.x = city.x + pushX * minR;
-          this.physics.z = city.z + pushZ * minR;
-          this.physics.speedMs *= 0.78;
         }
       }
 
@@ -7095,7 +8826,7 @@ export class TruckSimEngine {
         const dist = Math.hypot(this.physics.x - dest.bayPos.x, this.physics.z - dest.bayPos.z);
         this.deliveryMarkerRing.rotation.z = this.signalTimer * 0.8;
 
-        if (dist < 14 && Math.abs(this.physics.speedMs) < 3.5) {
+        if (dist < 16 && Math.abs(this.physics.speedMs) < 3.5) {
           this.deliveryHoldTimer += dt;
           if (this.deliveryHoldTimer > 0.7) {
             const elapsed = this.activeJob.elapsedSec;
@@ -7118,7 +8849,8 @@ export class TruckSimEngine {
           Math.abs(this.physics.speedMs) * 3.6,
           true,
           this.hornActive,
-          this.leftSignal || this.rightSignal || this.hazards
+          this.leftSignal || this.rightSignal || this.hazards,
+          this.retarderOn && liveInput.throttle < 0.05 && this.physics.speedMs > 2
         );
         const rainInt =
           this.wheelSettings.weather === 'storm' ? 1.0 : this.wheelSettings.weather === 'rain' ? 0.65 : 0;
@@ -7199,14 +8931,16 @@ export class TruckSimEngine {
     this.syncTransforms();
     this.updateCamera(dt);
 
-    // Render live rear-facing side mirrors when driving in cockpit view (frozen shadow map + alternating side on phones!)
+    // Render live rear-facing side mirrors when driving in cockpit view (frozen shadow map + throttled alternating side on phones!)
     if (this.cameraMode === 'cockpit') {
       this.mirrorFrameCounter++;
       const updateAny = this.isSoftwareGl
         ? this.mirrorFrameCounter % 3 === 1
         : this.isLowEndMobile
-          ? this.mirrorFrameCounter % 2 === 0
-          : true;
+          ? this.mirrorFrameCounter % 4 === 0
+          : this.isMobile
+            ? this.mirrorFrameCounter % 3 === 0
+            : true;
       if (updateAny) {
         const prevTarget = this.renderer.getRenderTarget();
         const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
@@ -7217,7 +8951,11 @@ export class TruckSimEngine {
         const hCos = Math.cos(this.physics.heading);
         const sideRightX = -hCos;
         const sideRightZ = hSin;
-        const slot = this.isLowEndMobile ? Math.floor(this.mirrorFrameCounter / 2) % 2 : this.mirrorFrameCounter % 2;
+        const slot = this.isLowEndMobile
+          ? Math.floor(this.mirrorFrameCounter / 4) % 2
+          : this.isMobile
+            ? Math.floor(this.mirrorFrameCounter / 3) % 2
+            : this.mirrorFrameCounter % 2;
         const renderLeft = !this.isMobile || slot === 0;
         const renderRight = !this.isMobile || slot === 1;
 
@@ -7258,10 +8996,10 @@ export class TruckSimEngine {
       }
     }
 
-    // On mobile refresh shadow map every 5th frame for massive FPS boost with imperceptible difference
+    // On mobile refresh shadow map every 6th frame for massive FPS boost with imperceptible difference
     if (this.isMobile && this.renderer.shadowMap.enabled) {
       if (this.cameraMode !== 'cockpit') this.mirrorFrameCounter++;
-      if (this.mirrorFrameCounter % 5 === 0) {
+      if (this.mirrorFrameCounter % 6 === 0) {
         this.renderer.shadowMap.needsUpdate = true;
       }
     }
@@ -7280,6 +9018,11 @@ export class TruckSimEngine {
       const distM = destCity ? Math.hypot(this.physics.x - destCity.bayPos.x, this.physics.z - destCity.bayPos.z) : 0;
       const nearestCity = getNearestCity(this.physics.x, this.physics.z);
       const trailerDiff = Math.abs(normalizeAngle(this.physics.heading - this.physics.trailerHeading));
+
+      const nearBoard = this.getNearBoardableVehicle();
+      const nearRemote = this.getNearRemoteToBoard();
+      const ridingHost = this.ridingDriverId ? this.remoteTrucks.get(this.ridingDriverId) : undefined;
+      const ridingSpec = ridingHost ? getTruckById(ridingHost.state.truckId) : undefined;
 
       this.callbacks.onHudUpdate({
         speedKmh: Math.round(Math.abs(this.physics.speedMs) * 3.6),
@@ -7339,7 +9082,17 @@ export class TruckSimEngine {
         transmission: this.wheelSettings.transmission,
         rangeHigh: this.rangeHigh,
         onFoot: this.onFoot,
-        nearTruckToBoard: this.getNearTruckToBoard(),
+        nearTruckToBoard: Boolean(nearBoard),
+        nearBoardableVehicle: nearBoard ? { id: nearBoard.id, name: nearBoard.name, isOwn: nearBoard.isOwn } : null,
+        nearRemoteToBoard: nearRemote,
+        ridingDriverId: this.ridingDriverId,
+        ridingDriverName: ridingHost?.state.name ?? null,
+        ridingVehicleName: ridingSpec ? `${ridingSpec.brand} ${ridingSpec.model}` : null,
+        activeWorldVehicleName: this.activeWorldSlotId ? `${this.currentTruckSpec.brand} ${this.currentTruckSpec.model}` : null,
+        suspensionHeight: this.suspensionSettings.height,
+        suspensionStiffness: this.suspensionSettings.stiffness,
+        suspensionTravelCm: Math.round((this.suspension.rideHeightOffset + this.suspension.heave) * 100),
+        isBus: this.currentTruckSpec.vehicleType === 'bus',
       });
     }
 
@@ -7366,6 +9119,16 @@ export class TruckSimEngine {
     dom.removeEventListener('webglcontextlost', this.onContextLost);
     dom.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.clearRemotePlayers();
+    for (const wv of this.worldVehicles) {
+      this.scene.remove(wv.rig.root);
+      wv.rig.dispose();
+      this.scene.remove(wv.shadowDisc);
+      wv.shadowDisc.geometry.dispose();
+      (wv.shadowDisc.material as THREE.Material).dispose();
+      wv.labelTex.dispose();
+      (wv.labelSprite.material as THREE.SpriteMaterial).dispose();
+    }
+    this.worldVehicles = [];
     this.truckRig.dispose();
     this.trailerRig?.dispose();
     this.trailerRig = null;
@@ -7373,6 +9136,10 @@ export class TruckSimEngine {
       this.scene.remove(this.driver.root);
       this.driver.dispose();
       this.driver = null;
+    }
+    if (this.driverLabelTex) {
+      this.driverLabelTex.dispose();
+      this.driverLabelTex = null;
     }
     this.audio.dispose();
     if (this.skyDome) {
@@ -7386,6 +9153,16 @@ export class TruckSimEngine {
     this.leftMirrorRT.dispose();
     this.rightMirrorRT.dispose();
     this.contactShadowTex.dispose();
+    if (this.personGeos) {
+      Object.values(this.personGeos).forEach((g) => g.dispose());
+      this.personGeos = null;
+    }
+    if (this.personSharedMats) {
+      Object.values(this.personSharedMats).forEach((m) => m.dispose());
+      this.personSharedMats = null;
+    }
+    this.personColorMats.forEach((m) => m.dispose());
+    this.personColorMats.clear();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

@@ -1,3 +1,5 @@
+import type { EngineSoundProfile } from './types';
+
 export class TruckAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -15,9 +17,13 @@ export class TruckAudioEngine {
   private tireGain: GainNode | null = null;
   private turboOsc: OscillatorNode | null = null;
   private turboGain: GainNode | null = null;
+  private retarderOsc: OscillatorNode | null = null;
+  private retarderGain: GainNode | null = null;
   private hornGain: GainNode | null = null;
   private hornOscA: OscillatorNode | null = null;
   private hornOscB: OscillatorNode | null = null;
+  private profile: EngineSoundProfile = 'diesel-euro';
+  private engineStage = 0;
   private muted = false;
   private masterVolume = 0.7;
   private engineVolume = 0.75;
@@ -33,6 +39,7 @@ export class TruckAudioEngine {
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private airBrakeBuf: AudioBuffer | null = null;
+  private suspensionAirBuf: AudioBuffer | null = null;
   private blowOffBuf: AudioBuffer | null = null;
   private relayBuf: AudioBuffer | null = null;
   private suspended = false;
@@ -195,7 +202,22 @@ export class TruckAudioEngine {
       this.turboGain.connect(this.masterGain);
       this.turboOsc.start();
 
-      // Dual-tone truck air horn (rich warm brassy blend)
+      // Hydraulic retarder transmission growl
+      this.retarderGain = this.ctx.createGain();
+      this.retarderGain.gain.value = 0;
+      this.retarderOsc = this.ctx.createOscillator();
+      this.retarderOsc.type = 'sawtooth';
+      this.retarderOsc.frequency.value = 210;
+      const retBp = this.ctx.createBiquadFilter();
+      retBp.type = 'bandpass';
+      retBp.frequency.value = 260;
+      retBp.Q.value = 1.8;
+      this.retarderOsc.connect(retBp);
+      retBp.connect(this.retarderGain);
+      this.retarderGain.connect(this.masterGain);
+      this.retarderOsc.start();
+
+      // Dual-tone air horn (rich warm brassy blend)
       this.hornGain = this.ctx.createGain();
       this.hornGain.gain.value = 0;
       this.hornOscA = this.ctx.createOscillator();
@@ -207,7 +229,7 @@ export class TruckAudioEngine {
 
       const hornFilter = this.ctx.createBiquadFilter();
       hornFilter.type = 'lowpass';
-      hornFilter.frequency.value = 880;
+      hornFilter.frequency.value = 920;
       this.hornOscA.connect(hornFilter);
       this.hornOscB.connect(hornFilter);
       hornFilter.connect(this.hornGain);
@@ -223,6 +245,15 @@ export class TruckAudioEngine {
         abData[i] = (Math.random() * 2 - 1) * Math.exp(-i / (abLen * 0.35));
       }
       this.airBrakeBuf = abBuf;
+
+      const saLen = Math.floor(this.ctx.sampleRate * 0.42);
+      const saBuf = this.ctx.createBuffer(1, saLen, this.ctx.sampleRate);
+      const saData = saBuf.getChannelData(0);
+      for (let i = 0; i < saLen; i++) {
+        const t = i / saLen;
+        saData[i] = (Math.random() * 2 - 1) * Math.min(1, t * 14) * Math.exp(-t * 3.8);
+      }
+      this.suspensionAirBuf = saBuf;
 
       const boLen = Math.floor(this.ctx.sampleRate * 0.24);
       const boBuf = this.ctx.createBuffer(1, boLen, this.ctx.sampleRate);
@@ -276,21 +307,46 @@ export class TruckAudioEngine {
     }
   }
 
+  public setVehicleAudioProfile(
+    profile: EngineSoundProfile,
+    engineStage: number,
+    hornPitchHz: number
+  ): void {
+    this.profile = profile;
+    this.engineStage = Math.max(0, Math.min(6, engineStage));
+    this.setHornPitch(hornPitchHz);
+  }
+
   public setHornPitch(baseHz: number): void {
     const hz = Math.max(85, Math.min(320, baseHz));
+    const ratio =
+      this.profile === 'v8-heavy'
+        ? 1.189
+        : this.profile === 'coach-bus'
+          ? 1.26
+          : 1.255;
     if (this.hornOscA && this.hornOscB && this.ctx) {
       this.hornOscA.frequency.setTargetAtTime(hz, this.ctx.currentTime, 0.03);
-      this.hornOscB.frequency.setTargetAtTime(hz * 1.255, this.ctx.currentTime, 0.03);
+      this.hornOscB.frequency.setTargetAtTime(hz * ratio, this.ctx.currentTime, 0.03);
     }
   }
 
-  public update(rpm: number, throttle: number, speedKmh: number, active: boolean, hornOn: boolean, blinkerOn: boolean): void {
+  public update(
+    rpm: number,
+    throttle: number,
+    speedKmh: number,
+    active: boolean,
+    hornOn: boolean,
+    blinkerOn: boolean,
+    retarderOn = false
+  ): void {
     if (!this.started || this.suspended || !this.ctx || !this.engineGain || !this.engineOscLow || !this.engineOscMid) return;
     const now = this.ctx.currentTime;
 
     if (!active) {
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
       if (this.turboGain) this.turboGain.gain.setTargetAtTime(0, now, 0.08);
+      if (this.retarderGain) this.retarderGain.gain.setTargetAtTime(0, now, 0.08);
       if (this.hornGain) this.hornGain.gain.setTargetAtTime(0, now, 0.05);
       if (this.tireGain) this.tireGain.gain.setTargetAtTime(0, now, 0.12);
       return;
@@ -298,36 +354,72 @@ export class TruckAudioEngine {
 
     const normRpm = Math.max(0, Math.min(1, (rpm - 600) / 1800));
     const load = Math.max(0, Math.min(1, throttle));
-    const baseFreq = 29 + normRpm * 46;
+    const stage01 = this.engineStage / 6;
 
-    // Firing-rate multi-oscillator pitch tracking
+    let baseFreq = 29 + normRpm * 46;
+    let harmonicRatio = 1.505;
+    let lfoBase = 8.5;
+    let lfoScale = 13.5;
+    let pulseDepthBase = 0.24;
+    let clatterMult = 1.0;
+    let filterBias = 0;
+
+    if (this.profile === 'v8-heavy') {
+      baseFreq = 24.5 + normRpm * 43;
+      harmonicRatio = 1.49;
+      lfoBase = 7.4;
+      lfoScale = 14.5;
+      pulseDepthBase = 0.28;
+      clatterMult = 1.15;
+      filterBias = 30;
+    } else if (this.profile === 'coach-bus') {
+      baseFreq = 32 + normRpm * 47;
+      harmonicRatio = 1.498;
+      lfoBase = 9.8;
+      lfoScale = 14.0;
+      pulseDepthBase = 0.17;
+      clatterMult = 0.52;
+      filterBias = -18;
+    } else if (this.profile === 'offroad-heavy') {
+      baseFreq = 26.5 + normRpm * 41;
+      harmonicRatio = 1.515;
+      lfoBase = 7.8;
+      lfoScale = 12.2;
+      pulseDepthBase = 0.27;
+      clatterMult = 1.48;
+      filterBias = 16;
+    }
+
     this.engineOscSub?.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.06);
     this.engineOscLow.frequency.setTargetAtTime(baseFreq, now, 0.06);
-    this.engineOscMid.frequency.setTargetAtTime(baseFreq * 1.505, now, 0.06);
+    this.engineOscMid.frequency.setTargetAtTime(baseFreq * harmonicRatio, now, 0.06);
 
-    // Cylinder firing chug speeds up smoothly from deep idle (~9 Hz) to full roar (~22 Hz)
     if (this.enginePulseLfo && this.enginePulseDepth) {
-      this.enginePulseLfo.frequency.setTargetAtTime(8.5 + normRpm * 13.5, now, 0.08);
-      // Idle has deeper distinctive chug; high RPM smooths into muscular growl
-      this.enginePulseDepth.gain.setTargetAtTime(0.24 - normRpm * 0.12 + load * 0.04, now, 0.1);
+      this.enginePulseLfo.frequency.setTargetAtTime(lfoBase + normRpm * lfoScale, now, 0.08);
+      this.enginePulseDepth.gain.setTargetAtTime(
+        Math.max(0.06, pulseDepthBase - normRpm * 0.12 + load * 0.04),
+        now,
+        0.1
+      );
     }
 
-    // Open exhaust resonance filter dynamically under throttle load
     if (this.engineFilter) {
-      this.engineFilter.frequency.setTargetAtTime(140 + normRpm * 240 + load * 190, now, 0.07);
-      this.engineFilter.Q.setTargetAtTime(2.6 - normRpm * 0.7, now, 0.08);
+      const targetFilter = Math.max(
+        95,
+        140 + filterBias + stage01 * 115 + normRpm * 240 + load * 195
+      );
+      this.engineFilter.frequency.setTargetAtTime(targetFilter, now, 0.07);
+      this.engineFilter.Q.setTargetAtTime(2.6 - normRpm * 0.7 + stage01 * 0.35, now, 0.08);
     }
 
-    // Metallic diesel injector clatter (subtle, authentic at idle/low RPM)
     if (this.clatterGain) {
-      const clatterVol = (0.022 + load * 0.018) * (1.0 - normRpm * 0.35);
+      const clatterVol = (0.022 + load * 0.018) * clatterMult * (1.0 - normRpm * 0.35);
       this.clatterGain.gain.setTargetAtTime(clatterVol, now, 0.08);
     }
 
-    const vol = (0.09 + load * 0.11 + normRpm * 0.065) * this.engineVolume;
+    const vol = (0.09 + load * 0.11 + normRpm * 0.065 + stage01 * 0.02) * this.engineVolume;
     this.engineGain.gain.setTargetAtTime(vol, now, 0.08);
 
-    // Tire asphalt roll hum
     if (this.tireGain && this.tireFilter) {
       const speed01 = Math.max(0, Math.min(1, speedKmh / 95));
       this.tireFilter.frequency.setTargetAtTime(125 + speed01 * 210, now, 0.15);
@@ -335,15 +427,32 @@ export class TruckAudioEngine {
     }
 
     if (this.turboGain && this.turboOsc) {
-      this.turboOsc.frequency.setTargetAtTime(560 + normRpm * 980 + speedKmh * 3.8, now, 0.08);
-      this.turboGain.gain.setTargetAtTime(load * normRpm * 0.021 * this.engineVolume, now, 0.08);
+      this.turboOsc.frequency.setTargetAtTime(
+        560 + stage01 * 250 + normRpm * 980 + speedKmh * 3.8,
+        now,
+        0.08
+      );
+      this.turboGain.gain.setTargetAtTime(
+        load * normRpm * (0.021 + stage01 * 0.017) * this.engineVolume,
+        now,
+        0.08
+      );
+    }
+
+    if (this.retarderGain && this.retarderOsc) {
+      const retActive = retarderOn && speedKmh > 8;
+      this.retarderOsc.frequency.setTargetAtTime(150 + Math.min(1, speedKmh / 100) * 190, now, 0.06);
+      this.retarderGain.gain.setTargetAtTime(
+        retActive ? 0.048 * this.engineVolume : 0,
+        now,
+        0.06
+      );
     }
 
     if (this.hornGain) {
-      this.hornGain.gain.setTargetAtTime(hornOn ? 0.15 : 0, now, 0.04);
+      this.hornGain.gain.setTargetAtTime(hornOn ? 0.16 : 0, now, 0.04);
     }
 
-    // Mechanical dual-pitch relay blinker tick-tock
     if (blinkerOn && performance.now() - this.lastSignalTickMs > 410) {
       this.lastSignalTickMs = performance.now();
       this.blinkerPhase = !this.blinkerPhase;
@@ -360,11 +469,83 @@ export class TruckAudioEngine {
     hp.frequency.value = 3200;
     hp.Q.value = 0.8;
     const g = this.ctx.createGain();
-    g.gain.value = 0.07 * this.engineVolume;
+    g.gain.value = 0.075 * this.engineVolume;
     noise.connect(hp);
     hp.connect(g);
     g.connect(this.masterGain);
     noise.start();
+  }
+
+  public playSuspensionAir(): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted || !this.suspensionAirBuf) return;
+    const t0 = this.ctx.currentTime;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.suspensionAirBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1950, t0);
+    bp.frequency.exponentialRampToValueAtTime(780, t0 + 0.36);
+    bp.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.095 * this.engineVolume;
+    noise.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    noise.start(t0);
+    this.playClick(260, 0.05);
+  }
+
+  public playWashCycleSound(): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    try {
+      const dur = 1.9;
+      const len = Math.floor(this.ctx.sampleRate * dur);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      let l0 = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / len;
+        const env = Math.sin(Math.min(1, t * 4) * Math.PI * 0.5) * Math.sin((1 - t * 0.85) * Math.PI * 0.5);
+        const w = Math.random() * 2 - 1;
+        l0 = (l0 + 0.14 * w) / 1.14;
+        d[i] = (w * 0.45 + l0 * 1.4) * env;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1600, this.ctx.currentTime);
+      bp.frequency.linearRampToValueAtTime(2800, this.ctx.currentTime + 0.9);
+      bp.frequency.linearRampToValueAtTime(1200, this.ctx.currentTime + dur);
+      bp.Q.value = 0.7;
+      const g = this.ctx.createGain();
+      g.gain.value = 0.14 * this.ambientVolume;
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start();
+    } catch {
+      // ignore
+    }
+  }
+
+  public playFuelPumpChime(): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    const t0 = this.ctx.currentTime;
+    [587.33, 880].forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t0 + i * 0.09);
+      g.gain.setValueAtTime(0.001, t0 + i * 0.09);
+      g.gain.linearRampToValueAtTime(0.09, t0 + i * 0.09 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + i * 0.09 + 0.24);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0 + i * 0.09);
+      osc.stop(t0 + i * 0.09 + 0.26);
+    });
   }
 
   public playGearShift(): void {
@@ -377,11 +558,11 @@ export class TruckAudioEngine {
     src.buffer = this.blowOffBuf;
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(2400, this.ctx.currentTime);
+    bp.frequency.setValueAtTime(2400 + this.engineStage * 110, this.ctx.currentTime);
     bp.frequency.exponentialRampToValueAtTime(980, this.ctx.currentTime + 0.22);
     bp.Q.value = 1.6;
     const g = this.ctx.createGain();
-    g.gain.value = 0.048 * Math.max(0.2, Math.min(1, intensity)) * this.engineVolume;
+    g.gain.value = (0.048 + this.engineStage * 0.004) * Math.max(0.2, Math.min(1, intensity)) * this.engineVolume;
     src.connect(bp);
     bp.connect(g);
     g.connect(this.masterGain);
@@ -534,20 +715,40 @@ export class TruckAudioEngine {
     });
   }
 
-  public playImpact(): void {
-    if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
+  public playImpact(intensity = 0.85): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    const scale = Math.max(0.3, Math.min(1.4, intensity));
+    const t0 = this.ctx.currentTime;
+
+    // Low-end chassis impact thud
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'sawtooth';
-    const t0 = this.ctx.currentTime;
-    osc.frequency.setValueAtTime(95, t0);
-    osc.frequency.exponentialRampToValueAtTime(30, t0 + 0.22);
-    g.gain.setValueAtTime(0.16, t0);
-    g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.24);
+    osc.frequency.setValueAtTime(98, t0);
+    osc.frequency.exponentialRampToValueAtTime(24, t0 + 0.26);
+    g.gain.setValueAtTime(0.18 * scale, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.28);
     osc.connect(g);
     g.connect(this.masterGain);
     osc.start(t0);
-    osc.stop(t0 + 0.25);
+    osc.stop(t0 + 0.29);
+
+    // Metallic crunch burst
+    if (this.airBrakeBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.airBrakeBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 620;
+      bp.Q.value = 1.2;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.14 * scale, t0);
+      ng.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t0);
+    }
   }
 
   private lastTeaClinkMs = 0;
@@ -869,6 +1070,7 @@ export class TruckAudioEngine {
     safeStop(this.clatterSrc);
     safeStop(this.tireSrc);
     safeStop(this.turboOsc);
+    safeStop(this.retarderOsc);
     safeStop(this.hornOscA);
     safeStop(this.hornOscB);
     safeStop(this.cafeMurmurSrc);
@@ -885,6 +1087,8 @@ export class TruckAudioEngine {
     this.tireFilter = null;
     this.tireGain = null;
     this.turboOsc = null;
+    this.retarderOsc = null;
+    this.retarderGain = null;
     this.hornOscA = null;
     this.hornOscB = null;
     this.cafeMurmurSrc = null;
@@ -894,6 +1098,7 @@ export class TruckAudioEngine {
     this.windSrc = null;
     this.windGain = null;
     this.airBrakeBuf = null;
+    this.suspensionAirBuf = null;
     this.blowOffBuf = null;
     this.relayBuf = null;
     try {

@@ -412,15 +412,15 @@ export function isOnDepotApron(x: number, z: number): boolean {
     if (dDepot < 24) return true;
   }
   for (const st of FUEL_STATIONS) {
-    if (Math.hypot(x - st.pos.x, z - st.pos.z) < 20) return true;
+    if (Math.hypot(x - st.pos.x, z - st.pos.z) < 34) return true;
   }
   for (const st of WASH_STATIONS) {
-    if (Math.hypot(x - st.pos.x, z - st.pos.z) < 20) return true;
+    if (Math.hypot(x - st.pos.x, z - st.pos.z) < 34) return true;
   }
   return false;
 }
 
-export function getNearestServiceStation(x: number, z: number, maxRadius = 16): ServiceStationDef | null {
+export function getNearestServiceStation(x: number, z: number, maxRadius = 24): ServiceStationDef | null {
   let best: ServiceStationDef | null = null;
   let bestD = maxRadius;
   for (const st of [...FUEL_STATIONS, ...WASH_STATIONS]) {
@@ -524,18 +524,58 @@ export function getOutgoingSegmentFromCity(cityId: string, preferredDestId?: str
   return { segment: seg, dir: seg.fromCityId === cityId ? 1 : -1 };
 }
 
+const EXTRA_FLAT_ZONES: Array<{ x: number; z: number; r: number }> = [];
+
+export function clearFlatTerrainZones(): void {
+  EXTRA_FLAT_ZONES.length = 0;
+}
+
+export function registerFlatTerrainZone(x: number, z: number, radius: number): void {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(radius) || radius <= 0) return;
+  EXTRA_FLAT_ZONES.push({ x, z, r: radius });
+}
+
 /** Gentle scenic elevation outside flat inter-city highways, plazas, depots & stations */
 export function getTerrainHeight(x: number, z: number): number {
-  // Keep Marmara/Bosphorus/Aegean western coastline slightly lower, inland hills & Uludağ/Bolu higher
   const info = getNearestRoadInfo(x, z);
-  const flatClear = info.inPlaza ? 36 : ROAD_HALF_WIDTH + 24;
-  if (info.distance < flatClear) return 0;
+  const flatClear = info.inPlaza ? 44 : ROAD_HALF_WIDTH + 28;
+  let minExcess = info.distance - flatClear;
+  if (minExcess <= 0) return 0;
 
   for (const city of CITY_HUBS) {
-    if (Math.hypot(x - city.bayPos.x, z - city.bayPos.z) < 34) return 0;
+    const dCenter = Math.hypot(x - city.x, z - city.z) - (city.plazaRadius + 74);
+    if (dCenter <= 0) return 0;
+    if (dCenter < minExcess) minExcess = dCenter;
+
+    const dBay = Math.hypot(x - city.bayPos.x, z - city.bayPos.z) - 44;
+    if (dBay <= 0) return 0;
+    if (dBay < minExcess) minExcess = dBay;
+
+    const dDepot = Math.hypot(x - city.depotPos.x, z - city.depotPos.z) - 44;
+    if (dDepot <= 0) return 0;
+    if (dDepot < minExcess) minExcess = dDepot;
   }
 
-  const blend = Math.min(1, (info.distance - flatClear) / 72);
+  for (const st of FUEL_STATIONS) {
+    const d = Math.hypot(x - st.pos.x, z - st.pos.z) - 56;
+    if (d <= 0) return 0;
+    if (d < minExcess) minExcess = d;
+  }
+
+  for (const st of WASH_STATIONS) {
+    const d = Math.hypot(x - st.pos.x, z - st.pos.z) - 56;
+    if (d <= 0) return 0;
+    if (d < minExcess) minExcess = d;
+  }
+
+  for (let i = 0; i < EXTRA_FLAT_ZONES.length; i++) {
+    const fz = EXTRA_FLAT_ZONES[i];
+    const d = Math.hypot(x - fz.x, z - fz.z) - fz.r;
+    if (d <= 0) return 0;
+    if (d < minExcess) minExcess = d;
+  }
+
+  const blend = Math.min(1, minExcess / 85);
   const smooth = blend * blend * (3 - 2 * blend);
 
   // Subtle Anatolian rolling terrain + mountain ridges near Bolu (NE) & Uludağ (near Bursa)

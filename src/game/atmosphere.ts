@@ -86,7 +86,7 @@ export class HighwayAtmosphere {
 
   // High-altitude drifting 3D cloud deck
   private cloudGroup = new THREE.Group();
-  private cloudMats: THREE.MeshStandardMaterial[] = [];
+  private cloudMats: Array<THREE.MeshStandardMaterial | THREE.MeshLambertMaterial> = [];
   private clouds: Array<{ mesh: THREE.Group; speed: number; baseX: number }> = [];
 
   // Flocking birds (seagulls / anatolian birds)
@@ -180,17 +180,24 @@ export class HighwayAtmosphere {
 
     // 3. Drifting 3D Volumetric Cloud Deck (opaque & lighter on phones to eliminate alpha overdraw!)
     const isMob = Boolean(opts?.mobile || opts?.lowEnd);
-    const cloudMatMain = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.96,
-      metalness: 0.0,
-      transparent: !isMob,
-      opacity: isMob ? 1.0 : 0.86,
-      fog: true,
-    });
+    const cloudMatMain = isMob
+      ? new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          transparent: false,
+          opacity: 1.0,
+          fog: true,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          roughness: 0.96,
+          metalness: 0.0,
+          transparent: true,
+          opacity: 0.86,
+          fog: true,
+        });
     this.cloudMats.push(cloudMatMain);
     const puffSph = new THREE.SphereGeometry(1, isMob ? 6 : 10, isMob ? 4 : 8);
-    const cloudClusters = opts?.lowEnd ? 7 : isMob ? 10 : 24;
+    const cloudClusters = opts?.lowEnd ? 5 : isMob ? 7 : 24;
     for (let i = 0; i < cloudClusters; i++) {
       const cluster = new THREE.Group();
       const lobes = isMob ? 3 : 5 + (i % 3);
@@ -219,7 +226,9 @@ export class HighwayAtmosphere {
     // 4. Flocking Birds (V-formation soaring high above the highway)
     const wingGeo = new THREE.BoxGeometry(1.15, 0.08, 0.42);
     const birdBodyGeo = new THREE.BoxGeometry(0.24, 0.16, 0.65);
-    const birdMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.78 });
+    const birdMat = isMob
+      ? new THREE.MeshLambertMaterial({ color: 0xf1f5f9 })
+      : new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.78 });
     const flockCenters = isMob
       ? [{ x: 0, z: -20, alt: 46, r: 95 }]
       : [

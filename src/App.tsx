@@ -42,7 +42,13 @@ import {
   generateFreightJobs,
   getTruckById,
 } from './game/catalog';
-import { MultiplayerClient, type MultiplayerStatus } from './game/multiplayer';
+import {
+  MultiplayerClient,
+  getShareableAppOrigin,
+  type CreateRoomOptions,
+  type JoinRoomOptions,
+  type MultiplayerStatus,
+} from './game/multiplayer';
 import {
   VIP_UNLIMITED_MONEY,
   calculateDeliverySummary,
@@ -66,7 +72,10 @@ import type {
   LiveInputState,
   ModalType,
   RemotePlayerState,
+  RoomChatMessage,
+  RoomInfo,
   SaveData,
+  SuspensionSettings,
   TimeOfDay,
   TouchInputState,
   TruckAccessories,
@@ -118,6 +127,16 @@ const INITIAL_HUD: HudSnapshot = {
   rangeHigh: false,
   onFoot: false,
   nearTruckToBoard: false,
+  suspensionHeight: 'normal',
+  suspensionStiffness: 'balanced',
+  suspensionTravelCm: 0,
+  isBus: false,
+  nearBoardableVehicle: null,
+  nearRemoteToBoard: null,
+  ridingDriverId: null,
+  ridingDriverName: null,
+  ridingVehicleName: null,
+  activeWorldVehicleName: null,
 };
 
 const INITIAL_CALL_STATE: CallSnapshot = {
@@ -191,8 +210,12 @@ export default function App() {
   const [mpStatus, setMpStatus] = useState<MultiplayerStatus>('disconnected');
   const [mpRoom, setMpRoom] = useState<string>(() => {
     const p = new URLSearchParams(window.location.search).get('room');
-    return p ? p.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) || 'ISTANBUL' : 'ISTANBUL';
+    return p ? p.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) : '';
   });
+  const [mpSelfId, setMpSelfId] = useState<string | null>(null);
+  const [mpRoomInfo, setMpRoomInfo] = useState<RoomInfo | null>(null);
+  const [mpChatMessages, setMpChatMessages] = useState<RoomChatMessage[]>([]);
+  const [mpError, setMpError] = useState<string | null>(null);
   const [driverName, setDriverName] = useState<string>(() => {
     try {
       return localStorage.getItem('yolkaptan_driver_name') || `Kaptan${Math.floor(10 + Math.random() * 89)}`;
@@ -374,13 +397,30 @@ export default function App() {
         onNotice: (message) => {
           showToast(message);
         },
+        onBoardWorldVehicle: (_truckId, _paint, vehicleName, isOwnOriginal) => {
+          if (!isOwnOriginal) {
+            showToast(`${vehicleName} direksiyonuna geçildi!`);
+          }
+        },
+        onStateSyncRequest: () => {
+          const eng = engineRef.current;
+          if (eng && mpClientRef.current?.getStatus() === 'connected') {
+            mpClientRef.current.sendState(eng.getBroadcastState(driverNameRef.current), true);
+          }
+        },
       }
     );
 
     const mpClient = new MultiplayerClient({
-      onStatusChange: (status, room) => {
+      onStatusChange: (status, room, selfId, roomInfo) => {
         setMpStatus(status);
         setMpRoom(room);
+        setMpSelfId(selfId);
+        setMpRoomInfo(roomInfo);
+        engineRef.current?.setSelfMpId(selfId);
+        if (status === 'connected') {
+          setMpError(null);
+        }
       },
       onPlayersChange: (players) => {
         setRemotePlayers(players);
@@ -391,7 +431,21 @@ export default function App() {
       onPlayerRemove: (id) => {
         engineRef.current?.removeRemotePlayer(id);
       },
+      onRoomInfoChange: (roomInfo) => {
+        setMpRoomInfo(roomInfo);
+      },
+      onChatHistory: (messages) => {
+        setMpChatMessages(messages);
+      },
+      onChatMessage: (message) => {
+        setMpChatMessages((prev) => {
+          if (prev.some((m) => m.id === message.id)) return prev;
+          const next = [...prev, message];
+          return next.length > 40 ? next.slice(next.length - 40) : next;
+        });
+      },
       onError: (msg) => {
+        setMpError(msg);
         showToast(msg);
       },
       onCallSignal: (signal) => {
@@ -415,6 +469,9 @@ export default function App() {
       ...DEFAULT_ACCESSORIES,
       ...(saveRef.current.truckAccessories[initTruckId] ?? {}),
     });
+    engine.setSuspensionSettings(
+      saveRef.current.truckSuspensions?.[initTruckId] ?? { height: 'normal', stiffness: 'balanced' }
+    );
     engine.setDriverAppearance(saveRef.current.driverAppearance ?? DEFAULT_DRIVER_APPEARANCE);
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
@@ -540,6 +597,10 @@ export default function App() {
     if (screenRef.current === 'playing') {
       engineRef.current?.setScreenState('playing');
     }
+    const eng = engineRef.current;
+    if (eng && mpClientRef.current?.getStatus() === 'connected') {
+      mpClientRef.current.sendState(eng.getBroadcastState(driverNameRef.current), true);
+    }
   }, []);
 
   const handleFastTravel = (cityId: string) => {
@@ -557,6 +618,9 @@ export default function App() {
       ...DEFAULT_ACCESSORIES,
       ...(sourceSave.truckAccessories[truckId] ?? {}),
     });
+    engineRef.current?.setSuspensionSettings(
+      sourceSave.truckSuspensions?.[truckId] ?? { height: 'normal', stiffness: 'balanced' }
+    );
   };
 
   const commitSave = useCallback((nextSave: SaveData) => {
@@ -664,6 +728,33 @@ export default function App() {
     applyTruckCustomizations(truckId, res.nextSave);
     showToast('Motor güçlendirmesi tamamlandı!');
   };
+
+  const handleChangeSuspension = useCallback((truckId: string, nextSusp: SuspensionSettings) => {
+    const cur = saveRef.current;
+    const nextSave: SaveData = {
+      ...cur,
+      truckSuspensions: { ...(cur.truckSuspensions ?? {}), [truckId]: nextSusp },
+    };
+    commitSave(nextSave);
+    if (truckId === cur.activeTruckId) {
+      engineRef.current?.setSuspensionSettings(nextSusp);
+    }
+  }, [commitSave]);
+
+  const handleCycleSuspension = useCallback(() => {
+    const nextHeight = engineRef.current?.cycleSuspensionHeight();
+    if (!nextHeight) return;
+    const cur = saveRef.current;
+    const activeId = cur.activeTruckId;
+    const prevSusp = cur.truckSuspensions?.[activeId] ?? { height: 'normal', stiffness: 'balanced' };
+    commitSave({
+      ...cur,
+      truckSuspensions: {
+        ...(cur.truckSuspensions ?? {}),
+        [activeId]: { ...prevSusp, height: nextHeight },
+      },
+    });
+  }, [commitSave]);
 
   const handleWheelSettingsChange = useCallback((nextSettings: WheelSettings) => {
     setSave((prev) => {
@@ -980,7 +1071,7 @@ export default function App() {
     });
   };
 
-  const handleConnectMp = (roomCode: string, nextName: string) => {
+  const updateStoredDriverName = useCallback((nextName: string) => {
     const cleanName = nextName.trim().slice(0, 20) || 'Şoför';
     setDriverName(cleanName);
     driverNameRef.current = cleanName;
@@ -989,22 +1080,73 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
+    return cleanName;
+  }, []);
+
+  const handleCreateMpRoom = (
+    opts: CreateRoomOptions,
+    nextName: string,
+    teleportCityId?: string
+  ) => {
+    const cleanName = updateStoredDriverName(nextName);
+    setMpError(null);
     engineRef.current?.clearRemotePlayers();
     const eng = engineRef.current;
-    if (eng && mpClientRef.current) {
-      mpClientRef.current.connect(roomCode, eng.getBroadcastState(cleanName));
-      showToast(`Konvoy odasına bağlanılıyor: ${roomCode}`);
+    if (!eng || !mpClientRef.current) return;
+    if (teleportCityId) {
+      eng.teleportToCity(teleportCityId);
     }
+    mpClientRef.current.createRoom(opts, eng.getBroadcastState(cleanName));
   };
+
+  const handleJoinMpRoom = (opts: JoinRoomOptions, nextName: string) => {
+    const cleanName = updateStoredDriverName(nextName);
+    setMpError(null);
+    engineRef.current?.clearRemotePlayers();
+    const eng = engineRef.current;
+    if (!eng || !mpClientRef.current) return;
+    mpClientRef.current.joinRoom(opts, eng.getBroadcastState(cleanName));
+  };
+
+  const handleFetchMpRooms = useCallback(async () => {
+    if (!mpClientRef.current) {
+      return { rooms: [], totalPlayers: 0, serverOrigin: getShareableAppOrigin() };
+    }
+    return mpClientRef.current.fetchPublicRooms();
+  }, []);
 
   const handleDisconnectMp = () => {
     mpClientRef.current?.disconnect();
     engineRef.current?.clearRemotePlayers();
-    showToast('Konvoy bağlantısı kesildi');
+    setMpError(null);
+    showToast('Konvoy odasından ayrıldınız');
+  };
+
+  const handleSendMpChat = (text: string) => {
+    mpClientRef.current?.sendChat(text);
+  };
+
+  const handleTeleportToPlayer = (player: RemotePlayerState) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.teleportNearPosition(player.x, player.z, player.heading);
+    setModal('none');
+    setScreen('playing');
+    eng.setScreenState('playing');
+    mpClientRef.current?.sendState(eng.getBroadcastState(driverNameRef.current), true);
+    showToast(`${player.name} kaptanın yanına geçildi!`);
+  };
+
+  const handleCopyRoomCode = (roomCode: string) => {
+    navigator.clipboard?.writeText(roomCode).then(
+      () => showToast(`Oda kodu kopyalandı: ${roomCode}`),
+      () => showToast(`Oda kodu: ${roomCode}`)
+    );
   };
 
   const handleCopyInviteLink = (roomCode: string) => {
-    const url = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomCode)}&autostart=1`;
+    const origin = getShareableAppOrigin();
+    const url = `${origin}/?room=${encodeURIComponent(roomCode)}&autostart=1`;
     navigator.clipboard?.writeText(url).then(
       () => showToast('Davet linki panoya kopyalandı!'),
       () => showToast(`Oda kodu: ${roomCode}`)
@@ -1035,6 +1177,8 @@ export default function App() {
           timeOfDay={save.wheelSettings.timeOfDay}
           weather={save.wheelSettings.weather ?? 'clear'}
           upscaleMode={save.wheelSettings.upscaleMode ?? 'quality'}
+          driverName={driverName}
+          onOpenCharacter={handleOpenCharacter}
           onStart={handleStart}
           onOpenMap={handleOpenMap}
           onOpenJobs={handleOpenJobs}
@@ -1088,6 +1232,7 @@ export default function App() {
             onHorn={handleHorn}
             onToggleLights={handleToggleLights}
             onToggleHandbrake={handleToggleHandbrake}
+            onCycleSuspension={handleCycleSuspension}
             activeDestinationId={activeJob?.destinationCityId}
             remotePlayers={remotePlayers}
             wheelRotationDeg={save.wheelSettings.steeringRotationDeg}
@@ -1155,6 +1300,7 @@ export default function App() {
           onSelectLivery={handleSelectLivery}
           onToggleAccessory={handleToggleAccessory}
           onUpgradeEngine={handleUpgradeEngine}
+          onChangeSuspension={handleChangeSuspension}
           onRepairRefuel={() => {
             engineRef.current?.repairAndRefuel();
             showToast('Bakım ve yakıt ikmali tamamlandı');
@@ -1188,6 +1334,7 @@ export default function App() {
         <JobsModal
           jobs={jobs}
           activeJobId={activeJob?.id}
+          isBus={activeTruck.vehicleType === 'bus'}
           onAcceptJob={handleAcceptJob}
           onCancelJob={handleCancelJob}
           onClose={closeModal}
@@ -1210,11 +1357,26 @@ export default function App() {
         <MultiplayerModal
           status={mpStatus}
           room={mpRoom}
+          roomInfo={mpRoomInfo}
+          selfId={mpSelfId}
           driverName={driverName}
+          activeTruckName={activeTruckName}
+          currentCityName={hud.nearestCityName}
           players={remotePlayers}
-          onConnect={handleConnectMp}
+          chatMessages={mpChatMessages}
+          mpError={mpError}
+          isTitleScreen={screen === 'title'}
+          onClearError={() => setMpError(null)}
+          onCreateRoom={handleCreateMpRoom}
+          onJoinRoom={handleJoinMpRoom}
+          onFetchRooms={handleFetchMpRooms}
           onDisconnect={handleDisconnectMp}
+          onSendChat={handleSendMpChat}
+          onTeleportToPlayer={handleTeleportToPlayer}
+          onStartDriving={handleStart}
+          onCopyCode={handleCopyRoomCode}
           onCopyLink={handleCopyInviteLink}
+          onDriverNameChange={updateStoredDriverName}
           onClose={closeModal}
         />
       )}

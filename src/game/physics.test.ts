@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {
   applyPedalAxis,
   applySteeringAxis,
+  createDefaultSuspensionState,
+  getTargetRideHeightOffset,
   normalizeAngle,
+  stepSuspensionPhysics,
   stepTruckPhysics,
   type TruckPhysicsState,
 } from './physics';
@@ -216,4 +219,62 @@ test('automatic transmission ignores directGear input', () => {
   assert.notEqual(next.gear, 11);
   assert.ok(next.gear >= 1 && next.gear <= 4);
 });
+
+test('ECAS air suspension responds to braking dive, cornering roll, and ride height modes', () => {
+  assert.ok(getTargetRideHeightOffset('low') < 0);
+  assert.equal(getTargetRideHeightOffset('normal'), 0);
+  assert.ok(getTargetRideHeightOffset('high') > 0);
+
+  let s = createDefaultSuspensionState();
+  for (let i = 0; i < 30; i++) {
+    s = stepSuspensionPhysics(s, {
+      accelMs2: -8,
+      steerAngle: 0.85,
+      speedMs: 22,
+      offRoad: false,
+      roadTimeSec: i * 0.03,
+      heightMode: 'high',
+      stiffnessMode: 'comfort',
+      gearShifted: false,
+      isBus: true,
+      dt: 0.03,
+    });
+  }
+  assert.ok(s.rideHeightOffset > 0.04, 'Ride height should raise toward high ECAS target');
+  assert.ok(s.pitch > 0.01, 'Hard braking should pitch chassis nose down');
+  assert.ok(Math.abs(s.roll) > 0.005, 'Cornering should lean body with lateral G');
+});
+
+test('buses drive cleanly without trailer articulation and obey topSpeedBonusKmh', () => {
+  const bus = getTruckById('neoplan-starliner');
+  let state: TruckPhysicsState = {
+    x: 0,
+    z: 0,
+    heading: 0,
+    speedMs: 0,
+    steerAngle: 0,
+    trailerHeading: 1.2,
+    hasTrailer: true,
+    rpm: 700,
+    gear: 0,
+    fuelL: bus.fuelCapacityL,
+    damage: 0,
+    cruiseControl: false,
+    cruiseTargetKmh: 100,
+  };
+  for (let i = 0; i < 420; i++) {
+    state = stepTruckPhysics(
+      state,
+      { steerInput: 0.15, throttle: 1, brake: 0, handbrake: false, topSpeedBonusKmh: 38 },
+      bus,
+      bus.horsepower + 490,
+      'automatic',
+      0.03,
+      false
+    );
+  }
+  assert.ok(state.speedMs * 3.6 > bus.topSpeedKmh, 'Upgraded bus should exceed stock top speed via topSpeedBonusKmh');
+  assert.equal(state.trailerHeading, state.heading, 'Bus chassis should never articulate as a semi-trailer');
+});
+
 

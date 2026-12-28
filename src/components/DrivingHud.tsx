@@ -80,7 +80,11 @@ interface DrivingHudProps {
   onHorn?: (active: boolean) => void;
   onToggleLights?: () => void;
   onToggleHandbrake?: () => void;
+  onCycleSuspension?: () => void;
   activeDestinationId?: string;
+  driverName?: string;
+  onBoardRemotePassenger?: (driverId: string) => void;
+  onExitPassenger?: () => void;
   remotePlayers?: RemotePlayerState[];
   wheelRotationDeg?: number;
 }
@@ -136,7 +140,11 @@ export const DrivingHud = memo(function DrivingHud({
   onHorn,
   onToggleLights,
   onToggleHandbrake,
+  onCycleSuspension,
   activeDestinationId,
+  driverName = 'Kaptan',
+  onBoardRemotePassenger,
+  onExitPassenger,
   remotePlayers = [],
   wheelRotationDeg = 900,
 }: DrivingHudProps) {
@@ -348,11 +356,16 @@ export const DrivingHud = memo(function DrivingHud({
             className="px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-lg border border-white/10 text-xs sm:text-sm"
             style={{ backgroundColor: 'rgba(12, 16, 23, 0.88)' }}
           >
-            <div className="flex items-center gap-2 sm:gap-3">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-mono-num text-amber-400 font-bold text-sm sm:text-base">
                 {formatMoneyTRY(money)}
               </span>
-              <span className="text-slate-600">·</span>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200 bg-amber-500/15 px-2 py-0.5 rounded border border-amber-400/30 truncate max-w-[120px]">
+                <User className="w-3 h-3 shrink-0 text-amber-400" />
+                <span className="truncate">{driverName}</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 sm:gap-3 mt-1">
               <span className="text-slate-200 font-medium text-xs sm:text-sm whitespace-nowrap">
                 {hud.nearestCityName}
               </span>
@@ -421,12 +434,79 @@ export const DrivingHud = memo(function DrivingHud({
                     onClick={onOpenJobs}
                     className="pointer-events-auto text-amber-400 hover:text-amber-300 font-semibold cursor-pointer shrink-0 ml-1"
                   >
-                    Yük Al
+                    {hud.isBus ? 'Sefer Al' : 'Yük Al'}
                   </button>
                 </div>
               )}
             </div>
           </div>
+
+          {/* Riding Passenger or Boardable Vehicle Banners */}
+          {hud.ridingDriverId && (
+            <div
+              className="mt-2 w-[152px] sm:w-[196px] p-2 rounded-lg border border-sky-400/60 bg-[#0c1624]/95 text-sky-200 text-xs shadow-lg space-y-1.5 pointer-events-auto"
+            >
+              <div className="font-semibold truncate">
+                Yolcu: {hud.ridingDriverName}
+              </div>
+              <div className="text-[10px] text-slate-300 truncate">
+                {hud.ridingVehicleName}
+              </div>
+              <div className="grid grid-cols-2 gap-1 pt-0.5">
+                <button
+                  type="button"
+                  onClick={onCycleCamera}
+                  className="px-1.5 py-1 rounded bg-sky-500/25 hover:bg-sky-500/40 text-[10px] font-bold text-sky-100 cursor-pointer text-center"
+                >
+                  Kamera [C]
+                </button>
+                <button
+                  type="button"
+                  onClick={onExitPassenger}
+                  className="px-1.5 py-1 rounded bg-rose-600/80 hover:bg-rose-600 text-[10px] font-bold text-white cursor-pointer text-center"
+                >
+                  İn [E]
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!hud.ridingDriverId && hud.nearRemoteToBoard && onBoardRemotePassenger && (
+            <div
+              className="mt-2 w-[152px] sm:w-[196px] p-2 rounded-lg border border-emerald-400/70 bg-[#082216]/95 text-emerald-200 text-xs shadow-lg space-y-1.5 pointer-events-auto animate-pulse"
+            >
+              <div className="font-semibold truncate">
+                {hud.nearRemoteToBoard.name}
+              </div>
+              <div className="text-[10px] text-slate-300 truncate">
+                {hud.nearRemoteToBoard.truckName}
+              </div>
+              <button
+                type="button"
+                onClick={() => hud.nearRemoteToBoard && onBoardRemotePassenger(hud.nearRemoteToBoard.id)}
+                className="w-full py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold cursor-pointer text-center shadow"
+              >
+                Yolcu Bin [F]
+              </button>
+            </div>
+          )}
+
+          {!hud.ridingDriverId && hud.onFoot && hud.nearBoardableVehicle && (
+            <div
+              className="mt-2 w-[152px] sm:w-[196px] p-2 rounded-lg border border-amber-400/80 bg-[#241a08]/95 text-amber-200 text-xs shadow-lg space-y-1.5 pointer-events-auto animate-pulse"
+            >
+              <div className="font-semibold truncate">
+                {hud.nearBoardableVehicle.name}
+              </div>
+              <button
+                type="button"
+                onClick={() => onToggleOnFoot?.()}
+                className="w-full py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer text-center shadow"
+              >
+                [E] Direksiyona Geç
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Top-Right Cluster: Quick utility buttons + Phone / Menu / Pause + Digital Instrument Cluster */}
@@ -535,6 +615,31 @@ export const DrivingHud = memo(function DrivingHud({
                 <span>{hud.onFoot ? 'BİN' : 'İN'}</span>
               </button>
             )}
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-mp-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setMenuOpen(false);
+                onOpenMultiplayer();
+              }}
+              className={`relative flex items-center justify-center gap-1 h-9 px-2 sm:h-10 sm:px-2.5 rounded-lg border text-xs font-semibold cursor-pointer shadow-md ${
+                mpConnected
+                  ? 'bg-emerald-950/92 hover:bg-emerald-900 border-emerald-400/70 text-emerald-200'
+                  : 'bg-[#0e131b]/92 hover:bg-[#1a2230] border-white/15 text-slate-100'
+              }`}
+              aria-label="Çevrimiçi Konvoy"
+              title="Çevrimiçi Konvoy — Oda Kur / Katıl"
+            >
+              <Users className={`w-4 h-4 shrink-0 ${mpConnected ? 'text-emerald-300' : 'text-amber-400'}`} />
+              {mpConnected ? (
+                <span className="font-mono-num text-[11px]">{onlineCount}</span>
+              ) : (
+                <span className="hidden md:inline text-[11px]">Online</span>
+              )}
+            </button>
 
             {onOpenPhone && (
               <button
@@ -852,6 +957,36 @@ export const DrivingHud = memo(function DrivingHud({
                   >
                     RET
                   </button>
+                  {onCycleSuspension && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onCycleSuspension();
+                      }}
+                      title={`Havalı Süspansiyon Yüksekliği (U) · ${
+                        hud.suspensionHeight === 'low'
+                          ? 'Alçak'
+                          : hud.suspensionHeight === 'high'
+                          ? 'Yüksek'
+                          : 'Normal'
+                      } (${hud.suspensionTravelCm ?? 0} cm)`}
+                      className={`pointer-events-auto px-1 py-0.5 rounded text-[9px] font-mono-num font-bold cursor-pointer transition-colors ${
+                        hud.suspensionHeight === 'low'
+                          ? 'bg-sky-500/25 text-sky-300'
+                          : hud.suspensionHeight === 'high'
+                          ? 'bg-amber-500/25 text-amber-300'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {hud.suspensionHeight === 'low'
+                        ? 'ALC'
+                        : hud.suspensionHeight === 'high'
+                        ? 'YÜK'
+                        : 'SÜS'}
+                    </button>
+                  )}
                   {hud.cruiseControl && (
                     <span className="text-[10px] font-mono-num font-bold text-cyan-400">
                       CC {hud.cruiseTargetKmh}

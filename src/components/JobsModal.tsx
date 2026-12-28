@@ -7,6 +7,7 @@ import { getCityById } from '../game/world';
 interface JobsModalProps {
   jobs: FreightJob[];
   activeJobId?: string;
+  isBus?: boolean;
   onAcceptJob: (job: FreightJob) => void;
   onCancelJob: () => void;
   onClose: () => void;
@@ -14,6 +15,7 @@ interface JobsModalProps {
 
 const CATEGORIES: Array<{ id: CargoCategory; label: string }> = [
   { id: 'all', label: 'Tümü' },
+  { id: 'passenger', label: 'VIP Otobüs Seferleri' },
   { id: 'standard', label: 'Standart' },
   { id: 'cold', label: 'Soğuk Zincir' },
   { id: 'hazmat', label: 'Tanker / Tehlikeli' },
@@ -28,16 +30,18 @@ const TRAILER_LABELS: Record<TrailerType, string> = {
   timber: 'Tomruk Dorsesi',
   container: 'Konteyner Taşıyıcı',
   lowbed: 'Lowbed Ağır Dorse',
+  passenger: 'VIP Yolcu Otobüsü Seferi',
 };
 
 export function JobsModal({
   jobs,
   activeJobId,
+  isBus = false,
   onAcceptJob,
   onCancelJob,
   onClose,
 }: JobsModalProps) {
-  const [filter, setFilter] = useState<CargoCategory>('all');
+  const [filter, setFilter] = useState<CargoCategory>(isBus ? 'passenger' : 'all');
   const filtered = filter === 'all' ? jobs : jobs.filter((j) => j.category === filter);
 
   return (
@@ -117,14 +121,18 @@ export function JobsModal({
                         <h3 className="font-display font-bold text-base text-slate-50">
                           {job.cargoName}
                         </h3>
-                        <div className="text-xs text-slate-400 mt-0.5 flex items-center gap-1.5">
-                          <span>{TRAILER_LABELS[job.trailerType]}</span>
+                        <div className="text-xs text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                          <span className={job.category === 'passenger' ? 'text-sky-300 font-semibold' : ''}>
+                            {TRAILER_LABELS[job.trailerType]}
+                          </span>
                           <span>·</span>
-                          <span>{job.weightTons} ton</span>
+                          <span>{job.category === 'passenger' ? 'Bagaj + Yolcu' : `${job.weightTons} ton`}</span>
                           {job.fragile && (
                             <>
                               <span>·</span>
-                              <span className="text-amber-400">Hassas</span>
+                              <span className="text-amber-400">
+                                {job.category === 'passenger' ? 'Konforlu Sürüş' : 'Hassas'}
+                              </span>
                             </>
                           )}
                         </div>

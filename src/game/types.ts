@@ -16,6 +16,39 @@ export type UpscaleMode = 'performance' | 'balanced' | 'quality' | 'ultra';
 
 export type TransmissionMode = 'automatic' | 'sequential' | 'h-shifter';
 
+export type VehicleCategory = 'truck' | 'bus';
+
+export type BusStyle =
+  | 'vip-coach'
+  | 'double-decker'
+  | 'intercity-liner'
+  | 'midi-tour'
+  | 'luxury-tourer';
+
+export type EngineSoundProfile =
+  | 'diesel-euro'
+  | 'v8-heavy'
+  | 'coach-bus'
+  | 'offroad-heavy';
+
+export type SuspensionHeightMode = 'low' | 'normal' | 'high';
+export type SuspensionStiffnessMode = 'comfort' | 'balanced' | 'sport';
+
+export interface SuspensionSettings {
+  height: SuspensionHeightMode;
+  stiffness: SuspensionStiffnessMode;
+}
+
+export interface SuspensionState {
+  heave: number;
+  heaveVel: number;
+  pitch: number;
+  pitchVel: number;
+  roll: number;
+  rollVel: number;
+  rideHeightOffset: number;
+}
+
 export type CabStyle =
   | 'euro-cabover'
   | 'american-longnose'
@@ -30,9 +63,10 @@ export type TrailerType =
   | 'tanker'
   | 'timber'
   | 'container'
-  | 'lowbed';
+  | 'lowbed'
+  | 'passenger';
 
-export type CargoCategory = 'all' | 'standard' | 'cold' | 'heavy' | 'hazmat' | 'timber';
+export type CargoCategory = 'all' | 'standard' | 'cold' | 'heavy' | 'hazmat' | 'timber' | 'passenger';
 
 export type LiveryId = 'solid' | 'stripes' | 'turkish' | 'bosphorus' | 'carbon';
 
@@ -47,6 +81,18 @@ export interface TruckAccessories {
   masallahBanner: boolean;
   roofLightBar: boolean;
   wheelNeon: boolean;
+  roofSpoiler: boolean;
+  dualExhaustStacks: boolean;
+  chromeAirHorns: boolean;
+  sideChromeSkirts: boolean;
+  fogSpotlights: boolean;
+  rearWorkLights: boolean;
+  chromeWheelCaps: boolean;
+  mudflaps: boolean;
+  interiorMoodLed: boolean;
+  ataturkCrest: boolean;
+  busRoofPod: boolean;
+  rearLadder: boolean;
 }
 
 export interface NearStationInfo {
@@ -62,6 +108,11 @@ export interface TruckSpec {
   brand: string;
   model: string;
   categoryLabel: string;
+  vehicleType?: VehicleCategory;
+  busStyle?: BusStyle;
+  passengerCapacity?: number;
+  engineSoundProfile?: EngineSoundProfile;
+  bodyLength?: number;
   cabStyle: CabStyle;
   chassis: '4x2' | '6x2' | '6x4' | '8x4';
   horsepower: number;
@@ -198,13 +249,16 @@ export interface SaveData {
   ownedTruckIds: string[];
   activeTruckId: string;
   truckPaints: Record<string, string>;
-  truckEngineTiers: Record<string, number>; // 0, 1, 2
+  truckEngineTiers: Record<string, number>; // 0..6
+  truckSuspensions?: Record<string, SuspensionSettings>;
   truckLiveries: Record<string, LiveryId>;
   truckAccessories: Record<string, TruckAccessories>;
   ownedLiveries: LiveryId[];
   ownedAccessories: Record<string, Array<keyof TruckAccessories>>;
   wheelSettings: WheelSettings;
+  driverName?: string;
   driverAppearance?: DriverAppearance;
+  mobilePerfV2?: boolean;
 }
 
 export type DriverHeadStyle = 'cap' | 'beanie' | 'hair';
@@ -294,6 +348,24 @@ export interface HudSnapshot {
   rangeHigh?: boolean;
   onFoot?: boolean;
   nearTruckToBoard?: boolean;
+  nearBoardableVehicle?: {
+    id: string;
+    name: string;
+    isOwn: boolean;
+  } | null;
+  nearRemoteToBoard?: {
+    id: string;
+    name: string;
+    truckName: string;
+  } | null;
+  ridingDriverId?: string | null;
+  ridingDriverName?: string | null;
+  ridingVehicleName?: string | null;
+  activeWorldVehicleName?: string | null;
+  suspensionHeight?: SuspensionHeightMode;
+  suspensionStiffness?: SuspensionStiffnessMode;
+  suspensionTravelCm?: number;
+  isBus?: boolean;
 }
 
 export interface RemotePlayerState {
@@ -302,6 +374,7 @@ export interface RemotePlayerState {
   room: string;
   truckId: string;
   paintHex: string;
+  cityName?: string;
   x: number;
   z: number;
   heading: number;
@@ -310,7 +383,48 @@ export interface RemotePlayerState {
   brake: boolean;
   leftSignal: boolean;
   rightSignal: boolean;
+  onFoot?: boolean;
+  driverX?: number;
+  driverZ?: number;
+  driverYaw?: number;
+  ridingDriverId?: string | null;
+  driverAppearance?: DriverAppearance;
   updatedAt: number;
+}
+
+export interface RoomInfo {
+  code: string;
+  title: string;
+  hostId: string;
+  hostName: string;
+  isPublic: boolean;
+  hasPassword: boolean;
+  cityId: string;
+  cityName: string;
+  maxPlayers: number;
+  playerCount: number;
+  createdAt: number;
+}
+
+export interface PublicRoomSummary {
+  code: string;
+  title: string;
+  hostName: string;
+  cityId: string;
+  cityName: string;
+  playerCount: number;
+  maxPlayers: number;
+  hasPassword: boolean;
+  createdAt: number;
+}
+
+export interface RoomChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  createdAt: number;
+  system?: boolean;
 }
 
 export interface TouchInputState {

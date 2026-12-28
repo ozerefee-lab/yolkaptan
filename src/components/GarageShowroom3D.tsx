@@ -3,14 +3,16 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { TRUCK_CATALOG } from '../game/catalog';
+import { getTargetRideHeightOffset } from '../game/physics';
 import { buildTruckRig, type BuiltTruckRig } from '../game/truckBuilder';
-import type { LiveryId, TruckAccessories, TruckSpec } from '../game/types';
+import type { LiveryId, SuspensionSettings, TruckAccessories, TruckSpec } from '../game/types';
 
 interface GarageShowroom3DProps {
   selectedTruck: TruckSpec;
   paintHex: string;
   livery: LiveryId;
   accessories: TruckAccessories;
+  suspension?: SuspensionSettings;
   /** Optional click callback for clicking background gallery trucks (future/raycast) */
   onSelectBgTruck?: (truckId: string) => void;
 }
@@ -35,8 +37,8 @@ function createShowroomSignTexture(): THREE.CanvasTexture {
   ctx.fillText('YOLKAPTAN', canvas.width / 2, 74);
 
   ctx.fillStyle = '#fbbf24';
-  ctx.font = '700 30px system-ui, -apple-system, sans-serif';
-  ctx.fillText('TIR GALERİSİ & MODİFİYE SERVİSİ', canvas.width / 2, 136);
+  ctx.font = '700 28px system-ui, -apple-system, sans-serif';
+  ctx.fillText('TIR & OTOBÜS GALERİSİ • MODİFİYE', canvas.width / 2, 136);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -124,7 +126,8 @@ interface ShowroomInternals {
     spec: TruckSpec,
     paintHex: string,
     livery: LiveryId,
-    accessories: TruckAccessories
+    accessories: TruckAccessories,
+    suspension?: SuspensionSettings
   ) => void;
 }
 
@@ -133,6 +136,7 @@ export function GarageShowroom3D({
   paintHex,
   livery,
   accessories,
+  suspension,
   onSelectBgTruck,
 }: GarageShowroom3DProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -141,8 +145,8 @@ export function GarageShowroom3D({
   onSelectBgTruckRef.current = onSelectBgTruck;
 
   // Store latest initial props in refs for first mount
-  const initPropsRef = useRef({ selectedTruck, paintHex, livery, accessories });
-  initPropsRef.current = { selectedTruck, paintHex, livery, accessories };
+  const initPropsRef = useRef({ selectedTruck, paintHex, livery, accessories, suspension });
+  initPropsRef.current = { selectedTruck, paintHex, livery, accessories, suspension };
 
   useEffect(() => {
     const container = mountRef.current;
@@ -250,9 +254,9 @@ export function GarageShowroom3D({
     floor.receiveShadow = enableShadows;
     scene.add(floor);
 
-    // Amber safety ring painted around turntable perimeter
+    // Amber safety ring painted around turntable perimeter (sized for 14m luxury buses too)
     const safetyRing = new THREE.Mesh(
-      new THREE.RingGeometry(5.65, 5.9, 64),
+      new THREE.RingGeometry(7.25, 7.52, 64),
       new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide })
     );
     safetyRing.rotation.x = -Math.PI / 2;
@@ -262,7 +266,7 @@ export function GarageShowroom3D({
     // Central raised rotating turntable platform
     const turntableGroup = new THREE.Group();
     const deck = new THREE.Mesh(
-      new THREE.CylinderGeometry(5.4, 5.6, 0.22, isMobile ? 36 : 64),
+      new THREE.CylinderGeometry(7.0, 7.2, 0.22, isMobile ? 36 : 64),
       new THREE.MeshStandardMaterial({ color: 0x2c3442, roughness: 0.36, metalness: 0.32 })
     );
     deck.position.y = 0.11;
@@ -270,17 +274,17 @@ export function GarageShowroom3D({
     turntableGroup.add(deck);
 
     const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(5.45, 0.06, 8, isMobile ? 36 : 64),
+      new THREE.TorusGeometry(7.05, 0.06, 8, isMobile ? 36 : 64),
       new THREE.MeshStandardMaterial({ color: 0xd97706, emissive: 0xf59e0b, emissiveIntensity: 0.55, roughness: 0.3, metalness: 0.4 })
     );
     rim.rotation.x = Math.PI / 2;
     rim.position.y = 0.18;
     turntableGroup.add(rim);
 
-    // Soft contact shadow directly underneath the turntable truck
+    // Soft contact shadow directly underneath the turntable vehicle
     const contactShadowTex = createContactShadowTexture();
     const contactShadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.2, 9.6),
+      new THREE.PlaneGeometry(5.6, 13.8),
       new THREE.MeshBasicMaterial({
         map: contactShadowTex,
         transparent: true,
@@ -409,7 +413,7 @@ export function GarageShowroom3D({
 
     const updateCamera = () => {
       const clampedPitch = Math.max(0.08, Math.min(0.68, pitch));
-      const clampedDist = Math.max(7.0, Math.min(16.8, distance));
+      const clampedDist = Math.max(7.0, Math.min(22.0, distance));
       camera.position.set(
         lookTarget.x + Math.sin(yaw) * Math.cos(clampedPitch) * clampedDist,
         lookTarget.y + Math.sin(clampedPitch) * clampedDist,
@@ -490,11 +494,13 @@ export function GarageShowroom3D({
       spec: TruckSpec,
       pHex: string,
       liv: LiveryId,
-      acc: TruckAccessories
+      acc: TruckAccessories,
+      susp?: SuspensionSettings
     ) => {
       const st = internalsRef.current;
       if (!st) return;
-      if (!st.activeRig || st.activeTruckId !== spec.id) {
+      const modelChanged = !st.activeRig || st.activeTruckId !== spec.id;
+      if (modelChanged) {
         if (st.activeRig) {
           turntableGroup.remove(st.activeRig.root);
           st.activeRig.dispose();
@@ -507,12 +513,20 @@ export function GarageShowroom3D({
         turntableGroup.add(rig.root);
         st.activeRig = rig;
         st.activeTruckId = spec.id;
+        targetDistance = spec.vehicleType === 'bus' ? 17.8 : 13.8;
+        lookTarget.y = spec.vehicleType === 'bus' ? 1.85 : 1.55;
       }
-      st.activeRig.applyLivery(liv, pHex);
-      st.activeRig.applyAccessories(acc);
-      st.activeRig.applyDirt(0, pHex, liv);
-      for (const m of st.activeRig.headlightMeshes) m.emissiveIntensity = 1.6;
-      st.activeRig.beaconLightMat.emissiveIntensity =
+      st.activeRig!.applyLivery(liv, pHex);
+      st.activeRig!.applyAccessories(acc);
+      st.activeRig!.applySuspensionVisual(
+        0,
+        0,
+        0,
+        getTargetRideHeightOffset(susp?.height ?? 'normal')
+      );
+      st.activeRig!.applyDirt(0, pHex, liv);
+      for (const m of st.activeRig!.headlightMeshes) m.emissiveIntensity = 1.6;
+      st.activeRig!.beaconLightMat.emissiveIntensity =
         acc.roofBeacons || spec.cabStyle === 'heavy-construction' ? 2.8 : 0.2;
       requestRender();
     };
@@ -534,7 +548,8 @@ export function GarageShowroom3D({
       initPropsRef.current.selectedTruck,
       initPropsRef.current.paintHex,
       initPropsRef.current.livery,
-      initPropsRef.current.accessories
+      initPropsRef.current.accessories,
+      initPropsRef.current.suspension
     );
 
     // Drag/Touch orbit controls + Wheel zoom + Raycast click on background showroom trucks
@@ -598,7 +613,7 @@ export function GarageShowroom3D({
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      targetDistance = Math.max(7.0, Math.min(16.8, targetDistance + e.deltaY * 0.008));
+      targetDistance = Math.max(7.0, Math.min(22.0, targetDistance + e.deltaY * 0.008));
       requestRender();
     };
     const onResize = () => {
@@ -637,10 +652,16 @@ export function GarageShowroom3D({
     };
   }, []);
 
-  // Update turntable 3D truck live when selection, paint, livery, or accessories change
+  // Update turntable 3D vehicle live when selection, paint, livery, accessories, or suspension change
   useEffect(() => {
-    internalsRef.current?.setTruckVisuals(selectedTruck, paintHex, livery, accessories);
-  }, [selectedTruck, paintHex, livery, accessories]);
+    internalsRef.current?.setTruckVisuals(
+      selectedTruck,
+      paintHex,
+      livery,
+      accessories,
+      suspension
+    );
+  }, [selectedTruck, paintHex, livery, accessories, suspension]);
 
   return <div ref={mountRef} className="absolute inset-0 w-full h-full" />;
 }

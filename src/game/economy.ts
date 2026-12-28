@@ -19,8 +19,24 @@ export function isLikelyMobileDevice(): boolean {
   );
 }
 
+export function sanitizeDriverName(raw: unknown, fallback = 'Kaptan'): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.replace(/[<>]/g, '').trim().slice(0, 20);
+  return cleaned || fallback;
+}
+
 export function createDefaultSave(): SaveData {
   const mobile = isLikelyMobileDevice();
+  let storedName = '';
+  try {
+    storedName = typeof localStorage !== 'undefined' ? localStorage.getItem('yolkaptan_driver_name') ?? '' : '';
+  } catch {
+    storedName = '';
+  }
+  const driverName = sanitizeDriverName(
+    storedName,
+    `Kaptan${Math.floor(10 + Math.random() * 89)}`
+  );
   return {
     version: 1,
     money: VIP_UNLIMITED_MONEY,
@@ -35,6 +51,9 @@ export function createDefaultSave(): SaveData {
     truckEngineTiers: {
       'toros-420': 0,
     },
+    truckSuspensions: {
+      'toros-420': { height: 'normal', stiffness: 'balanced' },
+    },
     truckLiveries: {
       'toros-420': 'solid',
     },
@@ -46,13 +65,15 @@ export function createDefaultSave(): SaveData {
     wheelSettings: mobile
       ? {
           ...DEFAULT_WHEEL_SETTINGS,
-          graphicsPreset: 'high',
-          shadowQuality: 'medium',
-          upscaleMode: 'quality',
-          casSharpness: 0.30,
+          graphicsPreset: 'medium',
+          shadowQuality: 'off',
+          upscaleMode: 'balanced',
+          casSharpness: 0.36,
         }
       : { ...DEFAULT_WHEEL_SETTINGS },
+    driverName,
     driverAppearance: { ...DEFAULT_DRIVER_APPEARANCE },
+    mobilePerfV2: mobile ? true : undefined,
   };
 }
 
@@ -62,6 +83,8 @@ export function loadSaveData(): SaveData {
     if (!raw) return createDefaultSave();
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     const base = createDefaultSave();
+    const mobile = isLikelyMobileDevice();
+    const needsMobilePerfMigration = mobile && !parsed.mobilePerfV2;
     const safeNum = (v: unknown, fallback: number, min = 0) =>
       typeof v === 'number' && Number.isFinite(v) ? Math.max(min, v) : fallback;
     const ownedTruckIds =
@@ -75,9 +98,11 @@ export function loadSaveData(): SaveData {
         : finalOwned[0];
     const validModes = ['performance', 'balanced', 'quality', 'ultra'] as const;
     const rawMode = parsed.wheelSettings?.upscaleMode;
-    const upscaleMode = validModes.includes(rawMode as typeof validModes[number])
-      ? (rawMode as typeof validModes[number])
-      : base.wheelSettings.upscaleMode;
+    const upscaleMode = needsMobilePerfMigration
+      ? base.wheelSettings.upscaleMode
+      : validModes.includes(rawMode as typeof validModes[number])
+        ? (rawMode as typeof validModes[number])
+        : base.wheelSettings.upscaleMode;
     const rawTod = parsed.wheelSettings?.timeOfDay;
     const timeOfDay =
       rawTod === 'morning' || rawTod === 'sunset' || rawTod === 'night'
@@ -86,23 +111,37 @@ export function loadSaveData(): SaveData {
 
     const validGfx = ['low', 'medium', 'high', 'ultra'] as const;
     const rawGfx = parsed.wheelSettings?.graphicsPreset;
-    const graphicsPreset = validGfx.includes(rawGfx as typeof validGfx[number])
-      ? (rawGfx as typeof validGfx[number])
-      : base.wheelSettings.graphicsPreset;
+    const graphicsPreset = needsMobilePerfMigration
+      ? base.wheelSettings.graphicsPreset
+      : validGfx.includes(rawGfx as typeof validGfx[number])
+        ? (rawGfx as typeof validGfx[number])
+        : base.wheelSettings.graphicsPreset;
     const validShadow = ['off', 'medium', 'high', 'ultra'] as const;
     const rawShadow = parsed.wheelSettings?.shadowQuality;
-    const shadowQuality = validShadow.includes(rawShadow as typeof validShadow[number])
-      ? (rawShadow as typeof validShadow[number])
-      : base.wheelSettings.shadowQuality;
+    const shadowQuality = needsMobilePerfMigration
+      ? base.wheelSettings.shadowQuality
+      : validShadow.includes(rawShadow as typeof validShadow[number])
+        ? (rawShadow as typeof validShadow[number])
+        : base.wheelSettings.shadowQuality;
     const validWeather = ['clear', 'cloudy', 'rain', 'storm', 'fog'] as const;
     const rawWeather = parsed.wheelSettings?.weather;
     const weather = validWeather.includes(rawWeather as typeof validWeather[number])
       ? (rawWeather as typeof validWeather[number])
       : base.wheelSettings.weather;
 
+    const mergedAccessories: Record<string, TruckAccessories> = { ...base.truckAccessories };
+    if (parsed.truckAccessories && typeof parsed.truckAccessories === 'object') {
+      for (const [tid, acc] of Object.entries(parsed.truckAccessories)) {
+        if (acc && typeof acc === 'object') {
+          mergedAccessories[tid] = { ...DEFAULT_ACCESSORIES, ...acc };
+        }
+      }
+    }
+
     return {
       ...base,
       ...parsed,
+      mobilePerfV2: mobile ? true : parsed.mobilePerfV2,
       money: VIP_UNLIMITED_MONEY,
       xp: safeNum(parsed.xp, base.xp, 0),
       completedJobs: Math.round(safeNum(parsed.completedJobs, base.completedJobs, 0)),
@@ -111,14 +150,16 @@ export function loadSaveData(): SaveData {
       activeTruckId,
       truckPaints: { ...base.truckPaints, ...(parsed.truckPaints ?? {}) },
       truckEngineTiers: { ...base.truckEngineTiers, ...(parsed.truckEngineTiers ?? {}) },
+      truckSuspensions: { ...base.truckSuspensions, ...(parsed.truckSuspensions ?? {}) },
       truckLiveries: { ...base.truckLiveries, ...(parsed.truckLiveries ?? {}) },
-      truckAccessories: { ...base.truckAccessories, ...(parsed.truckAccessories ?? {}) },
+      truckAccessories: mergedAccessories,
       ownedLiveries: Array.isArray(parsed.ownedLiveries) && parsed.ownedLiveries.length > 0
         ? Array.from(new Set(['solid', ...parsed.ownedLiveries]))
         : base.ownedLiveries,
       ownedAccessories: parsed.ownedAccessories && typeof parsed.ownedAccessories === 'object'
         ? parsed.ownedAccessories
         : {},
+      driverName: sanitizeDriverName(parsed.driverName, base.driverName ?? 'Kaptan'),
       driverAppearance: sanitizeDriverAppearance(parsed.driverAppearance),
       wheelSettings: {
         ...base.wheelSettings,
@@ -128,7 +169,9 @@ export function loadSaveData(): SaveData {
         graphicsPreset,
         shadowQuality,
         weather,
-        casSharpness: Math.min(1, safeNum(parsed.wheelSettings?.casSharpness, base.wheelSettings.casSharpness ?? 0.44, 0)),
+        casSharpness: needsMobilePerfMigration
+          ? (base.wheelSettings.casSharpness ?? 0.36)
+          : Math.min(1, safeNum(parsed.wheelSettings?.casSharpness, base.wheelSettings.casSharpness ?? 0.44, 0)),
         ambientVolume: Math.min(1, safeNum(parsed.wheelSettings?.ambientVolume, base.wheelSettings.ambientVolume ?? 0.75, 0)),
         autoDayNight: typeof parsed.wheelSettings?.autoDayNight === 'boolean' ? parsed.wheelSettings.autoDayNight : base.wheelSettings.autoDayNight,
         cinematicGrade: typeof parsed.wheelSettings?.cinematicGrade === 'boolean' ? parsed.wheelSettings.cinematicGrade : base.wheelSettings.cinematicGrade,

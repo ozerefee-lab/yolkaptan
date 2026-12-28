@@ -10,7 +10,15 @@ import {
   toggleOrBuyAccessory,
   upgradeTruckEngine,
 } from './economy';
-import { generateFreightJobs, TRUCK_CATALOG } from './catalog';
+import {
+  ACCESSORY_ITEMS,
+  DEFAULT_ACCESSORIES,
+  ENGINE_TIERS,
+  generateFreightJobs,
+  getEffectiveTopSpeedKmh,
+  getTruckById,
+  TRUCK_CATALOG,
+} from './catalog';
 import {
   CITY_HUBS,
   findRouteBetweenCities,
@@ -132,14 +140,43 @@ test('Turkey open-world network has 7 provinces, 9 branching highways, and valid
   assert.ok(route.distanceM > 1500, 'Cross-country route should span a large distance');
 });
 
-test('all trucks have distinct unique traits and gameplay stats', () => {
-  assert.ok(TRUCK_CATALOG.length >= 11);
+test('all trucks and buses have distinct unique traits, 7 engine tiers, and 22 accessories', () => {
+  const trucks = TRUCK_CATALOG.filter((t) => t.vehicleType !== 'bus');
+  const buses = TRUCK_CATALOG.filter((t) => t.vehicleType === 'bus');
+  assert.ok(trucks.length >= 11, 'Should include all 11 trucks');
+  assert.ok(buses.length >= 8, 'Should include all 8 detailed buses');
+  assert.equal(ENGINE_TIERS.length, 7, 'Should include Stage 0..6 engines');
+  assert.equal(ACCESSORY_ITEMS.length, 22, 'Should include 22 customizable accessories');
+  assert.equal(
+    Object.keys(DEFAULT_ACCESSORIES).length,
+    ACCESSORY_ITEMS.length,
+    'Every accessory item must have a default toggle key'
+  );
+
   const titles = new Set(TRUCK_CATALOG.map((t) => t.uniqueTitle));
-  assert.equal(titles.size, TRUCK_CATALOG.length, 'Every truck must have a distinct unique trait title');
+  assert.equal(titles.size, TRUCK_CATALOG.length, 'Every vehicle must have a distinct unique trait title');
   for (const t of TRUCK_CATALOG) {
     assert.ok(t.uniqueStats.length >= 3);
     assert.ok(t.uniqueDescription.length > 10);
     assert.ok(t.hornPitchHz >= 85 && t.hornPitchHz <= 320);
   }
+
+  const bus = getTruckById('travego-16-shd');
+  assert.equal(bus.vehicleType, 'bus');
+  assert.ok((bus.passengerCapacity ?? 0) >= 40);
+  assert.ok(getEffectiveTopSpeedKmh(bus, 6) > bus.topSpeedKmh);
+
+  const jobs = generateFreightJobs('istanbul');
+  assert.ok(
+    jobs.some((j) => j.category === 'passenger' && j.trailerType === 'passenger'),
+    'Freight/route market should include VIP passenger bus routes'
+  );
+
+  const defSave = createDefaultSave();
+  assert.deepEqual(defSave.truckSuspensions?.['toros-420'], {
+    height: 'normal',
+    stiffness: 'balanced',
+  });
 });
+
 
