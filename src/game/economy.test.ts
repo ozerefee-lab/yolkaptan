@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  VIP_UNLIMITED_MONEY,
   calculateDeliverySummary,
   createDefaultSave,
+  formatMoneyTRY,
   purchaseTruck,
   selectOrBuyLivery,
   toggleOrBuyAccessory,
@@ -18,8 +20,22 @@ import {
   WASH_STATIONS,
 } from './world';
 
+test('VIP default save grants unlimited money and preserves it on purchases', () => {
+  const vipSave = createDefaultSave();
+  assert.equal(vipSave.money, VIP_UNLIMITED_MONEY);
+  assert.equal(formatMoneyTRY(vipSave.money), 'VIP · ∞ ₺');
+
+  const buyHeavy = purchaseTruck(vipSave, 'anatolia-heavy-750');
+  assert.equal(buyHeavy.ok, true);
+  assert.equal(buyHeavy.nextSave.money, VIP_UNLIMITED_MONEY);
+
+  const upVip = upgradeTruckEngine(buyHeavy.nextSave, 'anatolia-heavy-750', 2);
+  assert.equal(upVip.ok, true);
+  assert.equal(upVip.nextSave.money, VIP_UNLIMITED_MONEY);
+});
+
 test('purchaseTruck enforces balance and ownership checks', () => {
-  const save = createDefaultSave();
+  const save = { ...createDefaultSave(), money: 95000 };
   // Starter truck is already owned
   const dup = purchaseTruck(save, 'toros-420');
   assert.equal(dup.ok, false);
@@ -39,7 +55,7 @@ test('purchaseTruck enforces balance and ownership checks', () => {
 });
 
 test('upgradeTruckEngine deducts cost and advances tier', () => {
-  const save = createDefaultSave();
+  const save = { ...createDefaultSave(), money: 95000 };
   const up1 = upgradeTruckEngine(save, 'toros-420', 1);
   assert.equal(up1.ok, true);
   assert.equal(up1.nextSave.truckEngineTiers['toros-420'], 1);
@@ -68,7 +84,7 @@ test('freight jobs generate valid routes and delivery summary computes bonuses/p
 });
 
 test('selectOrBuyLivery and toggleOrBuyAccessory purchase once and toggle cleanly', () => {
-  const save = createDefaultSave();
+  const save = { ...createDefaultSave(), money: 95000 };
   const buyLiv = selectOrBuyLivery(save, 'toros-420', 'turkish');
   assert.equal(buyLiv.ok, true);
   assert.equal(buyLiv.nextSave.money, save.money - 9000);

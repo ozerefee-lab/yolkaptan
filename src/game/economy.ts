@@ -3,6 +3,12 @@ import { DEFAULT_DRIVER_APPEARANCE, sanitizeDriverAppearance } from './character
 import type { DeliverySummary, FreightJob, LiveryId, SaveData, TruckAccessories } from './types';
 
 export const SAVE_STORAGE_KEY = 'yolkaptan_save_v1';
+export const VIP_MONEY_THRESHOLD = 100_000_000_000;
+export const VIP_UNLIMITED_MONEY = 999_999_999_999;
+
+export function isVipMoney(amount: number): boolean {
+  return !Number.isFinite(amount) || amount >= VIP_MONEY_THRESHOLD;
+}
 
 export function isLikelyMobileDevice(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
@@ -17,7 +23,7 @@ export function createDefaultSave(): SaveData {
   const mobile = isLikelyMobileDevice();
   return {
     version: 1,
-    money: 95000, // Enough to try buying the 2nd truck after 1 job or right away
+    money: VIP_UNLIMITED_MONEY,
     xp: 0,
     completedJobs: 0,
     totalDistanceKm: 0,
@@ -97,7 +103,7 @@ export function loadSaveData(): SaveData {
     return {
       ...base,
       ...parsed,
-      money: safeNum(parsed.money, base.money, 0),
+      money: VIP_UNLIMITED_MONEY,
       xp: safeNum(parsed.xp, base.xp, 0),
       completedJobs: Math.round(safeNum(parsed.completedJobs, base.completedJobs, 0)),
       totalDistanceKm: Math.round(safeNum(parsed.totalDistanceKm, base.totalDistanceKm, 0)),
@@ -177,12 +183,12 @@ export function purchaseTruck(save: SaveData, truckId: string): PurchaseResult {
   if (save.ownedTruckIds.includes(truckId)) {
     return { ok: false, reason: 'already-owned', nextSave: save };
   }
-  if (save.money < truck.price) {
+  if (!isVipMoney(save.money) && save.money < truck.price) {
     return { ok: false, reason: 'insufficient-funds', nextSave: save };
   }
   const nextSave: SaveData = {
     ...save,
-    money: save.money - truck.price,
+    money: isVipMoney(save.money) ? VIP_UNLIMITED_MONEY : save.money - truck.price,
     ownedTruckIds: [...save.ownedTruckIds, truckId],
     activeTruckId: truckId,
     truckPaints: {
@@ -206,12 +212,12 @@ export function upgradeTruckEngine(save: SaveData, truckId: string, targetTier: 
     return { ok: false, reason: 'already-owned', nextSave: save };
   }
   const tierDef = ENGINE_TIERS[targetTier];
-  if (save.money < tierDef.cost) {
+  if (!isVipMoney(save.money) && save.money < tierDef.cost) {
     return { ok: false, reason: 'insufficient-funds', nextSave: save };
   }
   const nextSave: SaveData = {
     ...save,
-    money: save.money - tierDef.cost,
+    money: isVipMoney(save.money) ? VIP_UNLIMITED_MONEY : save.money - tierDef.cost,
     truckEngineTiers: {
       ...save.truckEngineTiers,
       [truckId]: targetTier,
@@ -245,11 +251,14 @@ export function calculateDeliverySummary(
     elapsedSec: Math.round(elapsedSec),
     damagePercent: Math.round(clampedDamage),
     fuelUsedL: Math.round(Math.max(0, fuelUsedL)),
-    newBalance: currentMoney + totalEarned,
+    newBalance: isVipMoney(currentMoney) ? VIP_UNLIMITED_MONEY : currentMoney + totalEarned,
   };
 }
 
 export function formatMoneyTRY(amount: number): string {
+  if (isVipMoney(amount)) {
+    return 'VIP · ∞ ₺';
+  }
   return `₺${Math.round(amount).toLocaleString('tr-TR')}`;
 }
 
@@ -261,14 +270,14 @@ export function selectOrBuyLivery(
   const preset = LIVERY_PRESETS.find((l) => l.id === liveryId);
   if (!preset) return { ok: false, reason: 'not-found', nextSave: save };
   const owned = save.ownedLiveries.includes(liveryId);
-  if (!owned && save.money < preset.cost) {
+  if (!owned && !isVipMoney(save.money) && save.money < preset.cost) {
     return { ok: false, reason: 'insufficient-funds', nextSave: save };
   }
   return {
     ok: true,
     nextSave: {
       ...save,
-      money: owned ? save.money : save.money - preset.cost,
+      money: owned ? save.money : isVipMoney(save.money) ? VIP_UNLIMITED_MONEY : save.money - preset.cost,
       ownedLiveries: owned ? save.ownedLiveries : [...save.ownedLiveries, liveryId],
       truckLiveries: { ...save.truckLiveries, [truckId]: liveryId },
     },
@@ -285,7 +294,7 @@ export function toggleOrBuyAccessory(
   const ownedList = save.ownedAccessories[truckId] ?? [];
   const isOwned = ownedList.includes(key);
   const currentAcc = { ...DEFAULT_ACCESSORIES, ...(save.truckAccessories[truckId] ?? {}) };
-  if (!isOwned && save.money < item.cost) {
+  if (!isOwned && !isVipMoney(save.money) && save.money < item.cost) {
     return { ok: false, reason: 'insufficient-funds', nextSave: save };
   }
   const nextEnabled = isOwned ? !currentAcc[key] : true;
@@ -294,7 +303,7 @@ export function toggleOrBuyAccessory(
     enabled: nextEnabled,
     nextSave: {
       ...save,
-      money: isOwned ? save.money : save.money - item.cost,
+      money: isOwned ? save.money : isVipMoney(save.money) ? VIP_UNLIMITED_MONEY : save.money - item.cost,
       ownedAccessories: {
         ...save.ownedAccessories,
         [truckId]: isOwned ? ownedList : [...ownedList, key],

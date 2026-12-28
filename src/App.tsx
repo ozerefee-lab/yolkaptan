@@ -44,8 +44,10 @@ import {
 } from './game/catalog';
 import { MultiplayerClient, type MultiplayerStatus } from './game/multiplayer';
 import {
+  VIP_UNLIMITED_MONEY,
   calculateDeliverySummary,
   formatMoneyTRY,
+  isVipMoney,
   loadSaveData,
   persistSaveData,
   purchaseTruck,
@@ -345,7 +347,7 @@ export default function App() {
           );
           setSave((prev) => ({
             ...prev,
-            money: prev.money + summary.totalEarned,
+            money: isVipMoney(prev.money) ? VIP_UNLIMITED_MONEY : prev.money + summary.totalEarned,
             completedJobs: prev.completedJobs + 1,
             totalDistanceKm: prev.totalDistanceKm + job.distanceKm,
             xp: prev.xp + Math.round(job.distanceKm * 1.5),
@@ -635,17 +637,21 @@ export default function App() {
       showToast(station.kind === 'fuel' ? 'Depo zaten dolu!' : 'Araç zaten tertemiz!');
       return;
     }
-    if (saveRef.current.money < station.cost) {
+    const vip = isVipMoney(saveRef.current.money);
+    if (!vip && saveRef.current.money < station.cost) {
       showToast(`Yetersiz bakiye (${formatMoneyTRY(station.cost)} gerekli)`);
       return;
     }
-    commitSave({ ...saveRef.current, money: Math.max(0, saveRef.current.money - station.cost) });
+    commitSave({
+      ...saveRef.current,
+      money: vip ? VIP_UNLIMITED_MONEY : Math.max(0, saveRef.current.money - station.cost),
+    });
     if (station.kind === 'fuel') {
       engineRef.current?.completeRefuel();
-      showToast(`Yakıt dolduruldu (-${formatMoneyTRY(station.cost)})`);
+      showToast(vip ? 'Yakıt dolduruldu (VIP Ücretsiz)' : `Yakıt dolduruldu (-${formatMoneyTRY(station.cost)})`);
     } else {
       engineRef.current?.completeWash();
-      showToast(`Tır yıkandı ve parlatıldı (-${formatMoneyTRY(station.cost)})`);
+      showToast(vip ? 'Tır yıkandı ve parlatıldı (VIP Ücretsiz)' : `Tır yıkandı ve parlatıldı (-${formatMoneyTRY(station.cost)})`);
     }
   }, [commitSave, showToast]);
 
