@@ -624,7 +624,7 @@ export class TruckSimEngine {
     this.scene = new THREE.Scene();
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = this.isMobile ? 0.5 : 1.0;
+    this.scene.environmentIntensity = this.isMobile ? 0.92 : 1.0;
     pmrem.dispose();
 
     const camFar = this.isLowEndMobile ? 850 : this.isMobile ? 1600 : 3800;
@@ -1378,74 +1378,53 @@ export class TruckSimEngine {
     this.terrainGeo = terrainGeo;
     this.rebuildTerrainHeights();
     const terrainTexPair = createTerrainTextures(maxAniso);
-    const terrainMat = this.isMobile
-      ? new THREE.MeshLambertMaterial({
-          map: terrainTexPair.map,
-          color: 0xaec48d,
-        })
-      : new THREE.MeshStandardMaterial({
-          map: terrainTexPair.map,
-          bumpMap: terrainTexPair.bumpMap,
-          bumpScale: 0.72,
-          color: 0xaec48d,
-          roughness: 0.96,
-          metalness: 0.0,
-        });
+    const terrainMat = new THREE.MeshStandardMaterial({
+      map: terrainTexPair.map,
+      bumpMap: terrainTexPair.bumpMap,
+      bumpScale: this.isMobile ? 0.45 : 0.72,
+      color: 0xaec48d,
+      roughness: 0.94,
+      metalness: 0.0,
+      envMapIntensity: 0.35,
+    });
     const terrain = new THREE.Mesh(terrainGeo, terrainMat);
     terrain.receiveShadow = true;
     this.scene.add(terrain);
 
     // 2. Multi-province branching highway ribbons (9 distinct highways connecting 7 Turkish cities!)
     const asphaltPair = createAsphaltTextures(maxAniso);
-    const roadMat = this.isMobile
-      ? new THREE.MeshLambertMaterial({
-          map: asphaltPair.map,
-          color: 0xffffff,
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
-          polygonOffsetUnits: -1,
-        })
-      : new THREE.MeshStandardMaterial({
-          map: asphaltPair.map,
-          bumpMap: asphaltPair.bumpMap,
-          bumpScale: 0.32,
-          color: 0xffffff,
-          roughness: 0.68,
-          metalness: 0.08,
-          envMapIntensity: 0.65,
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: -1,
-          polygonOffsetUnits: -1,
-        });
+    const roadMat = new THREE.MeshStandardMaterial({
+      map: asphaltPair.map,
+      bumpMap: asphaltPair.bumpMap,
+      bumpScale: this.isMobile ? 0.22 : 0.32,
+      color: 0xffffff,
+      roughness: 0.68,
+      metalness: 0.08,
+      envMapIntensity: this.isMobile ? 0.58 : 0.65,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
     this.roadMat = roadMat;
 
     const allSegSamples = ROAD_SEGMENTS.reduce((acc, s) => acc + s.samples.length, 0);
     const postGeo = new THREE.BoxGeometry(0.16, 0.96, 0.16);
-    const postMat = this.isMobile
-      ? new THREE.MeshLambertMaterial({ color: 0x64748b })
-      : new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.72 });
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.72 });
     const postInst = new THREE.InstancedMesh(postGeo, postMat, allSegSamples * 2);
 
     const railSegGeo = new THREE.BoxGeometry(0.12, 0.34, 11.4);
-    const railMat = this.isMobile
-      ? new THREE.MeshLambertMaterial({ color: 0xbec7d4 })
-      : new THREE.MeshStandardMaterial({ color: 0xbec7d4, roughness: 0.38, metalness: 0.78 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xbec7d4, roughness: 0.38, metalness: 0.78 });
     const railInst = new THREE.InstancedMesh(railSegGeo, railMat, allSegSamples * 2);
 
     const poleGeo = new THREE.CylinderGeometry(0.085, 0.125, 8.0, 8);
-    const poleMat = this.isMobile
-      ? new THREE.MeshLambertMaterial({ color: 0x333b46 })
-      : new THREE.MeshStandardMaterial({ color: 0x333b46, roughness: 0.44, metalness: 0.78 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x333b46, roughness: 0.44, metalness: 0.78 });
     const maxLamps = Math.ceil(allSegSamples / 6) + 16;
     const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, maxLamps);
     const armGeo = new THREE.BoxGeometry(2.1, 0.12, 0.14);
     const armInst = new THREE.InstancedMesh(armGeo, poleMat, maxLamps);
     const lampHeadGeo = new THREE.BoxGeometry(0.95, 0.16, 0.42);
-    const lampHeadMat = this.isMobile
-      ? new THREE.MeshBasicMaterial({ color: 0xffdf99 })
-      : new THREE.MeshStandardMaterial({ color: 0xfff5cc, emissive: 0xffc86b, emissiveIntensity: 1.15 });
+    const lampHeadMat = new THREE.MeshStandardMaterial({ color: 0xfff5cc, emissive: 0xffc86b, emissiveIntensity: 1.25, roughness: 0.2 });
     const headInst = new THREE.InstancedMesh(lampHeadGeo, lampHeadMat, maxLamps);
 
     const dummy = new THREE.Object3D();
@@ -1567,38 +1546,21 @@ export class TruckSimEngine {
     this.scene.add(postInst, railInst, poleInst, armInst, headInst);
 
     // 2b. Paved Circular Roundabout Plazas with Monumental Atatürk Heykeli, Turkish Flags & Flower Beds
-    const plazaAsphaltMat = this.isMobile
-      ? new THREE.MeshLambertMaterial({
-          color: 0x3b424e,
-          polygonOffset: true,
-          polygonOffsetFactor: -3,
-          polygonOffsetUnits: -4,
-        })
-      : new THREE.MeshStandardMaterial({
-          color: 0x3b424e,
-          roughness: 0.86,
-          metalness: 0.08,
-          polygonOffset: true,
-          polygonOffsetFactor: -3,
-          polygonOffsetUnits: -4,
-        });
-    const islandMat = this.isMobile
-      ? new THREE.MeshLambertMaterial({ color: 0x2f6b2e })
-      : new THREE.MeshStandardMaterial({ color: 0x2f6b2e, roughness: 0.92 });
-    const curbMat = this.isMobile
-      ? new THREE.MeshLambertMaterial({ color: 0xdbe2ea })
-      : new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.65 });
-    const flowerMats = this.isMobile
-      ? [
-          new THREE.MeshLambertMaterial({ color: 0xef4444 }),
-          new THREE.MeshLambertMaterial({ color: 0xf8fafc }),
-          new THREE.MeshLambertMaterial({ color: 0xef4444 }),
-        ]
-      : [
-          new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.8 }),
-          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.8 }),
-          new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.8 }),
-        ];
+    const plazaAsphaltMat = new THREE.MeshStandardMaterial({
+      color: 0x3b424e,
+      roughness: 0.86,
+      metalness: 0.08,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -4,
+    });
+    const islandMat = new THREE.MeshStandardMaterial({ color: 0x2f6b2e, roughness: 0.92 });
+    const curbMat = new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.65 });
+    const flowerMats = [
+      new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.8 }),
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.8 }),
+      new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.8 }),
+    ];
 
     const monumentPlaqueTex = createAtaturkPlaqueTexture(maxAniso);
     const monumentMedallionTex = createAtaturkPortraitMedallionTexture(maxAniso);
@@ -1614,12 +1576,8 @@ export class TruckSimEngine {
       steelMat: THREE.Material;
       flagMat: THREE.Material;
     } = {
-      graniteMat: this.isMobile
-        ? new THREE.MeshLambertMaterial({ color: 0x3f3f46 })
-        : new THREE.MeshStandardMaterial({ color: 0x3f3f46, roughness: 0.80, metalness: 0.12 }),
-      marbleMat: this.isMobile
-        ? new THREE.MeshLambertMaterial({ color: 0xf4f1ea })
-        : new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.48, metalness: 0.08 }),
+      graniteMat: new THREE.MeshStandardMaterial({ color: 0x3f3f46, roughness: 0.80, metalness: 0.12 }),
+      marbleMat: new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.48, metalness: 0.08 }),
       bronzeMat: new THREE.MeshStandardMaterial({
         color: 0x7c5b37,
         metalness: 0.68,
@@ -1648,9 +1606,7 @@ export class TruckSimEngine {
         polygonOffsetUnits: -2,
       }),
       flameMat: new THREE.MeshBasicMaterial({ color: 0xfb923c }),
-      steelMat: this.isMobile
-        ? new THREE.MeshLambertMaterial({ color: 0xe2e8f0 })
-        : new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.26, metalness: 0.80 }),
+      steelMat: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.26, metalness: 0.80 }),
       flagMat: new THREE.MeshBasicMaterial({ map: monumentFlagTex, side: THREE.DoubleSide }),
     };
 
