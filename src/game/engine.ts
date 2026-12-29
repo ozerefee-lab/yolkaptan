@@ -599,14 +599,14 @@ export class TruckSimEngine {
     const h = container.clientHeight || window.innerHeight;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.isMobile,
+      antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
       stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.isMobile ? 1.18 : 1.12;
-    const bootDprCap = this.isSoftwareGl ? 1 : this.isLowEndMobile ? 1.25 : this.isMobile ? 1.45 : 2.25;
+    const bootDprCap = this.isSoftwareGl ? 1 : this.isLowEndMobile ? 1.6 : Math.min(window.devicePixelRatio || 1, 2.25);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, bootDprCap));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isLowEndMobile;
@@ -6731,73 +6731,6 @@ export class TruckSimEngine {
     const savedQuat = this.camera.quaternion.clone();
     const savedFov = this.camera.fov;
 
-    if (this.ridingDriverId) {
-      const host = this.remoteTrucks.get(this.ridingDriverId);
-      if (host) {
-        const hostSpec = getTruckById(host.state.truckId);
-        const hostIsBus = hostSpec.vehicleType === 'bus';
-        const hSin = Math.sin(host.curHeading);
-        const hCos = Math.cos(host.curHeading);
-        if (this.passengerCamView === 'cabin') {
-          if (this.camera.near !== 0.12) {
-            this.camera.near = 0.12;
-            this.camera.updateProjectionMatrix();
-          }
-          if (Math.abs(74 - this.camera.fov) > 0.05) {
-            this.camera.fov = 74;
-            this.camera.updateProjectionMatrix();
-          }
-          const eyeLocal = host.rig.cockpitCameraLocalPos;
-          // Mirror across X (-eyeLocal.x) so passenger sits neatly on the right front passenger seat!
-          const passX = -eyeLocal.x * (hostIsBus ? 1.05 : 1.0);
-          const passY = eyeLocal.y;
-          const passZ = eyeLocal.z + 0.06;
-          _camDesired.set(
-            host.curX + passX * hCos + passZ * hSin,
-            passY,
-            host.curZ - passX * hSin + passZ * hCos
-          );
-          const lookYaw = host.curHeading + this.orbitYawOffset;
-          _camTarget.set(
-            _camDesired.x + Math.sin(lookYaw) * 24,
-            _camDesired.y - 2.2,
-            _camDesired.z + Math.cos(lookYaw) * 24
-          );
-          this.camera.position.copy(_camDesired);
-          this.camera.lookAt(_camTarget);
-          return;
-        } else {
-          if (this.camera.near !== 0.5) {
-            this.camera.near = 0.5;
-            this.camera.updateProjectionMatrix();
-          }
-          if (Math.abs(58 - this.camera.fov) > 0.05) {
-            this.camera.fov = 58;
-            this.camera.updateProjectionMatrix();
-          }
-          const dist = hostIsBus ? 18.8 : 13.6;
-          const height = hostIsBus ? 6.0 : 5.0;
-          const yaw = host.curHeading + this.orbitYawOffset * 0.5;
-          _camDesired.set(
-            host.curX - Math.sin(yaw) * dist,
-            height,
-            host.curZ - Math.cos(yaw) * dist
-          );
-          _camTarget.set(
-            host.curX + Math.sin(host.curHeading) * 4.5,
-            2.15,
-            host.curZ + Math.cos(host.curHeading) * 4.5
-          );
-          const damp = 1 - Math.exp(-8.5 * dt);
-          this.camPosCurrent.lerp(_camDesired, damp);
-          this.camLookCurrent.lerp(_camTarget, damp);
-          this.camera.position.copy(this.camPosCurrent);
-          this.camera.lookAt(this.camLookCurrent);
-          return;
-        }
-      }
-    }
-
     if (this.onFoot && this.driver) {
       // Frame the driver standing beside the truck for a crisp hero selfie
       const fx = Math.sin(this.driverYaw);
@@ -6900,22 +6833,19 @@ export class TruckSimEngine {
       targetPr = Math.min(1, preset.renderScale * this.dynScale);
     } else if (this.isMobile) {
       if (isUltra) {
-        targetPr = Math.min(Math.max(rawDpr, 1.2), this.isLowEndMobile ? 1.25 : 1.4);
+        targetPr = Math.min(rawDpr, 2.25);
       } else if (isQuality) {
-        targetPr = Math.max(1.0, Math.min(rawDpr, this.isLowEndMobile ? 1.12 : 1.25) * effectiveDynScale);
+        targetPr = Math.min(rawDpr, 2.0);
       } else if (mode === 'balanced') {
-        targetPr = this.isLowEndMobile
-          ? 1.0
-          : Math.max(1.0, Math.min(rawDpr, 1.12) * effectiveDynScale);
+        targetPr = Math.min(rawDpr, 1.65);
       } else {
-        targetPr = 1.0;
+        targetPr = Math.min(rawDpr, 1.35);
       }
     } else {
-      const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.25) : 2.0;
-      const baseDpr = Math.min(rawDpr, isUltra ? 2.25 : 2.0);
+      const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.5) : Math.min(Math.max(rawDpr, 1.25), 2.0);
       targetPr = isUltra
-        ? Math.min(maxAllowedPr, Math.max(baseDpr, 1.25) * 1.08)
-        : Math.max(0.8, Math.min(maxAllowedPr, baseDpr * preset.renderScale * effectiveDynScale));
+        ? Math.min(maxAllowedPr, Math.max(rawDpr, 1.5))
+        : Math.max(1.0, Math.min(maxAllowedPr, rawDpr * preset.renderScale));
     }
     this.renderer.getSize(this.tmpSize);
     const sizeChanged =
@@ -8081,6 +8011,72 @@ export class TruckSimEngine {
       return;
     }
 
+    if (this.ridingDriverId) {
+      const host = this.remoteTrucks.get(this.ridingDriverId);
+      if (host) {
+        const hostSpec = getTruckById(host.state.truckId);
+        const hostIsBus = hostSpec.vehicleType === 'bus';
+        const hSin = Math.sin(host.curHeading);
+        const hCos = Math.cos(host.curHeading);
+        if (this.passengerCamView === 'cabin') {
+          if (this.camera.near !== 0.12) {
+            this.camera.near = 0.12;
+            this.camera.updateProjectionMatrix();
+          }
+          if (Math.abs(74 - this.camera.fov) > 0.05) {
+            this.camera.fov = 74;
+            this.camera.updateProjectionMatrix();
+          }
+          const eyeLocal = host.rig.cockpitCameraLocalPos;
+          const passX = -eyeLocal.x * (hostIsBus ? 1.05 : 1.0);
+          const passY = eyeLocal.y;
+          const passZ = eyeLocal.z + 0.06;
+          _camDesired.set(
+            host.curX + passX * hCos + passZ * hSin,
+            passY,
+            host.curZ - passX * hSin + passZ * hCos
+          );
+          const lookYaw = host.curHeading + this.orbitYawOffset;
+          _camTarget.set(
+            _camDesired.x + Math.sin(lookYaw) * 24,
+            _camDesired.y - 2.2,
+            _camDesired.z + Math.cos(lookYaw) * 24
+          );
+          this.camera.position.copy(_camDesired);
+          this.camera.lookAt(_camTarget);
+          return;
+        } else {
+          if (this.camera.near !== 0.5) {
+            this.camera.near = 0.5;
+            this.camera.updateProjectionMatrix();
+          }
+          if (Math.abs(58 - this.camera.fov) > 0.05) {
+            this.camera.fov = 58;
+            this.camera.updateProjectionMatrix();
+          }
+          const dist = hostIsBus ? 18.8 : 13.6;
+          const height = hostIsBus ? 6.0 : 5.0;
+          const yaw = host.curHeading + this.orbitYawOffset * 0.5;
+          _camDesired.set(
+            host.curX - Math.sin(yaw) * dist,
+            height,
+            host.curZ - Math.cos(yaw) * dist
+          );
+          _camTarget.set(
+            host.curX + Math.sin(host.curHeading) * 4.5,
+            2.15,
+            host.curZ + Math.cos(host.curHeading) * 4.5
+          );
+          const damp = 1 - Math.exp(-8.5 * dt);
+          this.camPosCurrent.lerp(_camDesired, damp);
+          this.camLookCurrent.lerp(_camTarget, damp);
+          this.camera.position.copy(this.camPosCurrent);
+          this.camera.lookAt(this.camLookCurrent);
+          return;
+        }
+      }
+    }
+
     if (this.onFoot && this.driver) {
       let projDirty = false;
       if (this.camera.near !== 0.35) {
@@ -8620,15 +8616,16 @@ export class TruckSimEngine {
     if (!this.isSoftwareGl && this.signalTimer > 2.0 && rawDt > 0.002 && rawDt < 0.25 && this.screenState === 'playing') {
       const frameMs = rawDt * 1000;
       this.avgFrameMs = this.avgFrameMs * 0.90 + frameMs * 0.10;
-      if (!this.dynShadowOff && this.avgFrameMs > 24) {
+      if (!this.dynShadowOff && this.avgFrameMs > 32) {
         this.dynShadowOff = true;
         this.renderer.shadowMap.enabled = false;
         this.sunLight.castShadow = false;
         this.lastAppliedShadowQ = 'off';
-      } else if (this.isMobile && this.dynShadowOff && this.avgFrameMs > 28 && this.dynScale > 0.86 && this.dynScaleCooldown <= 0) {
-        this.dynScale = 0.85;
-        this.dynScaleCooldown = 6;
-        this.applyGraphicsQuality();
+      } else if (this.dynShadowOff && this.avgFrameMs < 18) {
+        this.dynShadowOff = false;
+        this.renderer.shadowMap.enabled = true;
+        this.sunLight.castShadow = true;
+        this.lastAppliedShadowQ = this.wheelSettings.shadowQuality ?? 'medium';
       }
     }
 

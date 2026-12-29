@@ -65,10 +65,10 @@ export function createDefaultSave(): SaveData {
     wheelSettings: mobile
       ? {
           ...DEFAULT_WHEEL_SETTINGS,
-          graphicsPreset: 'medium',
-          shadowQuality: 'off',
-          upscaleMode: 'balanced',
-          casSharpness: 0.36,
+          graphicsPreset: 'high',
+          shadowQuality: 'medium',
+          upscaleMode: 'quality',
+          casSharpness: 0.30,
         }
       : { ...DEFAULT_WHEEL_SETTINGS },
     driverName,
@@ -98,11 +98,10 @@ export function loadSaveData(): SaveData {
         : finalOwned[0];
     const validModes = ['performance', 'balanced', 'quality', 'ultra'] as const;
     const rawMode = parsed.wheelSettings?.upscaleMode;
-    const upscaleMode = needsMobilePerfMigration
-      ? base.wheelSettings.upscaleMode
-      : validModes.includes(rawMode as typeof validModes[number])
+    const upscaleMode =
+      validModes.includes(rawMode as typeof validModes[number]) && rawMode !== 'performance' && rawMode !== 'balanced'
         ? (rawMode as typeof validModes[number])
-        : base.wheelSettings.upscaleMode;
+        : 'quality';
     const rawTod = parsed.wheelSettings?.timeOfDay;
     const timeOfDay =
       rawTod === 'morning' || rawTod === 'sunset' || rawTod === 'night'
