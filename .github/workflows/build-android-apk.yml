@@ -62,18 +62,20 @@ jobs:
               if perm not in text:
                   text = text.replace("<application", f"    {tag}\n\n    <application", 1)
 
-          # Force sensorLandscape orientation on MainActivity
+          # Force sensorLandscape orientation & hardware acceleration on MainActivity
           if "android:screenOrientation" not in text:
               text = re.sub(
                   r'(<activity\b[^>]*android:name="\.MainActivity")',
-                  r'\1\n            android:screenOrientation="sensorLandscape"',
+                  r'\1\n            android:screenOrientation="sensorLandscape"\n            android:hardwareAccelerated="true"',
                   text,
                   count=1,
               )
+          if 'android:hardwareAccelerated="true"' not in text:
+              text = text.replace("<application", '<application android:hardwareAccelerated="true"', 1)
 
           manifest_path.write_text(text, encoding="utf-8")
 
-          # Enable true sticky immersive fullscreen (hides ▲ ● ■ nav bar & status bar)
+          # Enable true sticky immersive fullscreen & hardware accelerated WebView
           import textwrap
           main_activities = list(Path("android/app/src/main/java").rglob("MainActivity.java"))
           if main_activities:
@@ -99,12 +101,14 @@ jobs:
                           super.onCreate(savedInstanceState);
                           getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                           enableImmersiveFullscreen();
+                          optimizeWebViewPerformance();
                       }}
 
                       @Override
                       public void onResume() {{
                           super.onResume();
                           enableImmersiveFullscreen();
+                          optimizeWebViewPerformance();
                       }}
 
                       @Override
@@ -112,7 +116,23 @@ jobs:
                           super.onWindowFocusChanged(hasFocus);
                           if (hasFocus) {{
                               enableImmersiveFullscreen();
+                              optimizeWebViewPerformance();
                           }}
+                      }}
+
+                      private void optimizeWebViewPerformance() {{
+                          try {{
+                              if (getBridge() != null && getBridge().getWebView() != null) {{
+                                  android.webkit.WebView wv = getBridge().getWebView();
+                                  wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                                  android.webkit.WebSettings ws = wv.getSettings();
+                                  ws.setRenderPriority(android.webkit.WebSettings.RenderPriority.HIGH);
+                                  ws.setCacheMode(android.webkit.WebSettings.LOAD_DEFAULT);
+                                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                                      ws.setSafeBrowsingEnabled(false);
+                                  }}
+                              }}
+                          }} catch (Throwable ignored) {{}}
                       }}
 
                       private void enableImmersiveFullscreen() {{
@@ -145,7 +165,7 @@ jobs:
                   }}
               """)
               ma_path.write_text(new_ma, encoding="utf-8")
-              print(f"Patched immersive fullscreen into {ma_path}")
+              print(f"Patched immersive fullscreen and WebView hardware acceleration into {ma_path}")
 
           # Match dark background in styles.xml to prevent white flash
           styles_path = Path("android/app/src/main/res/values/styles.xml")

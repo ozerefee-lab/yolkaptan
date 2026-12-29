@@ -592,8 +592,8 @@ export class TruckSimEngine {
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
       (window.matchMedia?.('(pointer: coarse)').matches && Math.min(window.screen.width, window.screen.height) <= 900);
     const cores = navigator.hardwareConcurrency || 4;
-    const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
-    this.isLowEndMobile = this.isMobile && (cores <= 2 || mem <= 2);
+    // Keep high-DPI capability on modern phones; only flag true potato/software configurations
+    this.isLowEndMobile = this.isSoftwareGl || (this.isMobile && cores <= 1);
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
@@ -606,7 +606,7 @@ export class TruckSimEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.isMobile ? 1.18 : 1.12;
-    const bootDprCap = this.isSoftwareGl ? 1 : this.isLowEndMobile ? 1.6 : Math.min(window.devicePixelRatio || 1, 2.25);
+    const bootDprCap = this.isSoftwareGl ? 1 : this.isLowEndMobile ? 1.6 : Math.min(window.devicePixelRatio || 1, 2.75);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, bootDprCap));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isLowEndMobile;
@@ -618,6 +618,7 @@ export class TruckSimEngine {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.imageRendering = 'auto';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -626,7 +627,7 @@ export class TruckSimEngine {
     this.scene.environmentIntensity = this.isMobile ? 0.5 : 1.0;
     pmrem.dispose();
 
-    const camFar = this.isLowEndMobile ? 680 : this.isMobile ? 840 : 3800;
+    const camFar = this.isLowEndMobile ? 850 : this.isMobile ? 1600 : 3800;
     this.camera = new THREE.PerspectiveCamera(58, w / h, 0.25, camFar);
 
     // Desktop hardware GPUs run lightweight MSAA + single-pass CAS + vibrant grading
@@ -689,7 +690,7 @@ export class TruckSimEngine {
 
     // Build textures & static scenic world
     const maxAniso = Math.min(
-      this.isLowEndMobile ? 4 : this.isMobile ? 6 : 16,
+      this.isLowEndMobile ? 4 : this.isMobile ? 8 : 16,
       this.renderer.capabilities.getMaxAnisotropy()
     );
     this.contactShadowTex = createContactShadowTexture();
@@ -771,8 +772,8 @@ export class TruckSimEngine {
     };
 
     // Create live rearview side mirror render targets & virtual rear-facing cameras
-    const mirrorW = this.isSoftwareGl || this.isMobile ? 128 : 256;
-    const mirrorH = this.isSoftwareGl || this.isMobile ? 192 : 384;
+    const mirrorW = this.isSoftwareGl ? 96 : this.isMobile ? 112 : 256;
+    const mirrorH = this.isSoftwareGl ? 144 : this.isMobile ? 168 : 384;
     const makeMirrorRT = () => {
       const rt = new THREE.WebGLRenderTarget(mirrorW, mirrorH, {
         minFilter: THREE.LinearFilter,
@@ -786,7 +787,7 @@ export class TruckSimEngine {
     };
     this.leftMirrorRT = makeMirrorRT();
     this.rightMirrorRT = makeMirrorRT();
-    const mirrorFar = this.isMobile ? 240 : 900;
+    const mirrorFar = this.isMobile ? 180 : 900;
     this.leftMirrorCam = new THREE.PerspectiveCamera(46, mirrorW / mirrorH, 0.4, mirrorFar);
     this.rightMirrorCam = new THREE.PerspectiveCamera(46, mirrorW / mirrorH, 0.4, mirrorFar);
 
@@ -6830,16 +6831,17 @@ export class TruckSimEngine {
     const effectiveDynScale = isUltra ? 1.0 : this.dynScale;
     let targetPr: number;
     if (this.isSoftwareGl) {
-      targetPr = Math.min(1, preset.renderScale * this.dynScale);
+      targetPr = Math.min(1, preset.renderScale);
     } else if (this.isMobile) {
+      // Direct 1:1 hardware pixel mapping for mobile screens (eliminates blur and pixelation)
       if (isUltra) {
-        targetPr = Math.min(rawDpr, 2.25);
+        targetPr = Math.min(rawDpr, 3.0);
       } else if (isQuality) {
-        targetPr = Math.min(rawDpr, 2.0);
+        targetPr = Math.min(rawDpr, 2.625);
       } else if (mode === 'balanced') {
-        targetPr = Math.min(rawDpr, 1.65);
+        targetPr = Math.min(rawDpr, 2.0);
       } else {
-        targetPr = Math.min(rawDpr, 1.35);
+        targetPr = Math.min(rawDpr, 1.65);
       }
     } else {
       const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.5) : Math.min(Math.max(rawDpr, 1.25), 2.0);
@@ -6859,7 +6861,7 @@ export class TruckSimEngine {
 
     // Dynamic shadow map resolution (never use crushing 4096x4096; cap mobile shadows cleanly)
     const effectiveShadowQ: ShadowQuality =
-      this.isSoftwareGl || this.isLowEndMobile || this.dynShadowOff
+      this.isSoftwareGl || this.isLowEndMobile
         ? 'off'
         : this.isMobile && (shadowQ === 'high' || shadowQ === 'ultra')
           ? 'medium'
@@ -6880,6 +6882,9 @@ export class TruckSimEngine {
           this.sunLight.shadow.map?.dispose();
           this.sunLight.shadow.map = null;
         }
+      }
+      if (this.isMobile) {
+        this.renderer.shadowMap.autoUpdate = false;
       }
       this.renderer.shadowMap.needsUpdate = true;
     }
@@ -8609,24 +8614,9 @@ export class TruckSimEngine {
     this.lastFrameMs = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
-    // Dynamic mobile performance guard: drop expensive shadows under ~41 FPS and gently trim oversampled DPR without pixelating
-    if (this.dynScaleCooldown > 0) {
-      this.dynScaleCooldown = Math.max(0, this.dynScaleCooldown - dt);
-    }
-    if (!this.isSoftwareGl && this.signalTimer > 2.0 && rawDt > 0.002 && rawDt < 0.25 && this.screenState === 'playing') {
+    if (!this.isSoftwareGl && rawDt > 0.002 && rawDt < 0.25 && this.screenState === 'playing') {
       const frameMs = rawDt * 1000;
-      this.avgFrameMs = this.avgFrameMs * 0.90 + frameMs * 0.10;
-      if (!this.dynShadowOff && this.avgFrameMs > 32) {
-        this.dynShadowOff = true;
-        this.renderer.shadowMap.enabled = false;
-        this.sunLight.castShadow = false;
-        this.lastAppliedShadowQ = 'off';
-      } else if (this.dynShadowOff && this.avgFrameMs < 18) {
-        this.dynShadowOff = false;
-        this.renderer.shadowMap.enabled = true;
-        this.sunLight.castShadow = true;
-        this.lastAppliedShadowQ = this.wheelSettings.shadowQuality ?? 'medium';
-      }
+      this.avgFrameMs = this.avgFrameMs * 0.95 + frameMs * 0.05;
     }
 
     this.signalTimer += dt;
