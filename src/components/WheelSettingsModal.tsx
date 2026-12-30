@@ -50,7 +50,7 @@ export function WheelSettingsModal({
         role="dialog"
         aria-modal="true"
         aria-label="Direksiyon Seti ve Kontrol Ayarları"
-        className="w-full max-w-4xl max-h-[94vh] flex flex-col rounded-xl border border-white/14 bg-[#10151d] text-slate-100 shadow-2xl overflow-hidden"
+        className="w-full max-w-4xl max-h-[94dvh] flex flex-col rounded-xl border border-white/14 bg-[#10151d] text-slate-100 shadow-2xl overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-3 border-b border-white/10">
           <div>

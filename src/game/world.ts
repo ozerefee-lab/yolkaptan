@@ -155,7 +155,8 @@ function buildOpenSegment(
   for (let i = 1; i < pts.length; i++) {
     approxLen += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
   }
-  const sampleCount = Math.max(28, Math.min(110, Math.round(approxLen / 11)));
+  const sampleStepM = isBridge ? 3.6 : 11;
+  const sampleCount = Math.max(28, Math.min(isBridge ? 140 : 110, Math.round(approxLen / sampleStepM)));
 
   const rawPts: Array<{ t: number; x: number; z: number }> = [];
   const segs = pts.length - 1;
@@ -300,6 +301,39 @@ export const TOTAL_LOOP_LENGTH_M = TOTAL_NETWORK_LENGTH_M;
 export const BOSPHORUS_SEGMENT_ID = 'istanbul-kocaeli';
 export const BOSPHORUS_BRIDGE_START_T = 0.22;
 export const BOSPHORUS_BRIDGE_END_T = 0.56;
+export const BOSPHORUS_TOWER1_T = 0.29;
+export const BOSPHORUS_TOWER2_T = 0.49;
+export const BOSPHORUS_BRIDGE_PEAK_Y = 8.2;
+
+export function isOnBosphorusBridge(segmentId: string, t: number, padT = 0): boolean {
+  return (
+    segmentId === BOSPHORUS_SEGMENT_ID &&
+    t >= BOSPHORUS_BRIDGE_START_T - padT &&
+    t <= BOSPHORUS_BRIDGE_END_T + padT
+  );
+}
+
+export function getBridgeDeckElevationAtT(segmentId: string, t: number): number {
+  if (segmentId !== BOSPHORUS_SEGMENT_ID) return 0;
+  if (t <= BOSPHORUS_BRIDGE_START_T || t >= BOSPHORUS_BRIDGE_END_T) return 0;
+  const u = (t - BOSPHORUS_BRIDGE_START_T) / (BOSPHORUS_BRIDGE_END_T - BOSPHORUS_BRIDGE_START_T);
+  const s = Math.sin(Math.PI * u);
+  return BOSPHORUS_BRIDGE_PEAK_Y * s * s;
+}
+
+const BOSPHORUS_MID_SAMPLE = getSegmentSampleAtT(
+  BOSPHORUS_SEGMENT_ID,
+  (BOSPHORUS_BRIDGE_START_T + BOSPHORUS_BRIDGE_END_T) * 0.5
+);
+
+/** Returns true if world (x, z) falls inside the Bosphorus Strait water channel below the bridge */
+export function isInsideBosphorusStrait(x: number, z: number, padAlong = 0, padAcross = 0): boolean {
+  const dx = x - BOSPHORUS_MID_SAMPLE.x;
+  const dz = z - BOSPHORUS_MID_SAMPLE.z;
+  const along = Math.abs(dx * BOSPHORUS_MID_SAMPLE.tx + dz * BOSPHORUS_MID_SAMPLE.tz);
+  const across = Math.abs(dx * BOSPHORUS_MID_SAMPLE.nx + dz * BOSPHORUS_MID_SAMPLE.nz);
+  return along < 54 + padAlong && across < 335 + padAcross;
+}
 
 export function getRoadSampleAtT(tRaw: number): RoadSample {
   const t = ((tRaw % 1) + 1) % 1;
@@ -590,4 +624,43 @@ export function getTerrainHeight(x: number, z: number): number {
   const edge = Math.min(95, Math.max(edgeX, edgeZ) * 0.42);
 
   return Math.max(0, (h1 + h2 + 12 + uludag + bolu + edge) * smooth);
+}
+
+/**
+ * Terrain vertex height used by the ground mesh: lowers the Bosphorus Strait channel
+ * and İzmir Aegean Bay cleanly below water level so grass terrain never pokes through water.
+ */
+export function getTerrainMeshHeight(x: number, z: number): number {
+  let y = getTerrainHeight(x, z) - 0.28;
+
+  // Carve Bosphorus Strait channel cleanly below water plane (water sits at y = -1.45, tucked behind +-54m shore walls)
+  const dx = x - BOSPHORUS_MID_SAMPLE.x;
+  const dz = z - BOSPHORUS_MID_SAMPLE.z;
+  const along = Math.abs(dx * BOSPHORUS_MID_SAMPLE.tx + dz * BOSPHORUS_MID_SAMPLE.tz);
+  const across = Math.abs(dx * BOSPHORUS_MID_SAMPLE.nx + dz * BOSPHORUS_MID_SAMPLE.nz);
+  const shoreWave = across > 32 ? Math.sin(across * 0.024) * 3.5 : 0;
+  const alongLimit = 62 + shoreWave;
+  if (along < alongLimit && across < 345) {
+    const alongT = Math.max(0, Math.min(1, (alongLimit - along) / 16));
+    const acrossT = Math.max(0, Math.min(1, (345 - across) / 34));
+    const sAlong = alongT * alongT * (3 - 2 * alongT);
+    const sAcross = acrossT * acrossT * (3 - 2 * acrossT);
+    const channelBlend = sAlong * sAcross;
+    const channelFloor = -5.2;
+    y = y * (1 - channelBlend) + channelFloor * channelBlend;
+  }
+
+  // Carve İzmir Aegean Bay gently below bay water plane (y = -0.85, radius 240) away from road/city plaza
+  const izm = getCityById('izmir');
+  const bayDist = Math.hypot(x - (izm.x - 245), z - (izm.z + 20));
+  if (bayDist < 205) {
+    const roadDist = getNearestRoadInfo(x, z).distance;
+    if (roadDist > ROAD_HALF_WIDTH + 22) {
+      const bayT = Math.max(0, Math.min(1, (205 - bayDist) / 28));
+      const baySmooth = bayT * bayT * (3 - 2 * bayT);
+      y = y * (1 - baySmooth) + -3.2 * baySmooth;
+    }
+  }
+
+  return y;
 }

@@ -62,10 +62,14 @@ import {
   upgradeTruckEngine,
 } from './game/economy';
 import { TruckSimEngine } from './game/engine';
+import { SocialClient } from './game/socialClient';
 import type {
   DeliverySummary,
+  DirectMessageRecord,
   DriverAppearance,
   FreightJob,
+  FriendRequestEntry,
+  FriendSummary,
   GameScreenState,
   HudSnapshot,
   LiveryId,
@@ -75,6 +79,7 @@ import type {
   RoomChatMessage,
   RoomInfo,
   SaveData,
+  SocialProfile,
   SuspensionSettings,
   TimeOfDay,
   TouchInputState,
@@ -137,6 +142,13 @@ const INITIAL_HUD: HudSnapshot = {
   ridingDriverName: null,
   ridingVehicleName: null,
   activeWorldVehicleName: null,
+  passengerCount: 0,
+  maxPassengers: 42,
+  boardingAvailable: false,
+  nextPrayerLabel: 'Öğle',
+  nextPrayerTime: '13:08',
+  ezanActive: false,
+  ezanPrayerName: '',
 };
 
 const INITIAL_CALL_STATE: CallSnapshot = {
@@ -233,6 +245,23 @@ export default function App() {
   const [reels, setReels] = useState<ReelItem[]>(() => loadReels());
   const callRef = useRef<WebRTCCallManager | null>(null);
   const [callState, setCallState] = useState<CallSnapshot>(INITIAL_CALL_STATE);
+
+  // Persistent Friends & 1-on-1 Direct Chat
+  const socialClientRef = useRef<SocialClient | null>(null);
+  const [socialStatus, setSocialStatus] = useState<'disconnected' | 'connecting' | 'ready'>('disconnected');
+  const [socialSelf, setSocialSelf] = useState<SocialProfile | null>(null);
+  const [socialFriends, setSocialFriends] = useState<FriendSummary[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<FriendRequestEntry[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestEntry[]>([]);
+  const [socialSearchResults, setSocialSearchResults] = useState<SocialProfile[]>([]);
+  const [dmMessages, setDmMessages] = useState<Record<string, DirectMessageRecord[]>>({});
+  const openDmPeerRef = useRef<string | null>(null);
+  const socialBadgeCount = useMemo(
+    () =>
+      incomingRequests.length +
+      socialFriends.reduce((sum, f) => sum + (f.unreadCount || 0), 0),
+    [incomingRequests.length, socialFriends]
+  );
 
   useEffect(() => {
     saveYolGramPosts(yolGramPosts);
@@ -462,6 +491,79 @@ export default function App() {
     });
     callRef.current = callManager;
 
+    const initPaint = saveRef.current.truckPaints[saveRef.current.activeTruckId] ?? '#e2e8f0';
+    const socialClient = new SocialClient(
+      {
+        name: driverNameRef.current,
+        paintHex: initPaint,
+        cityName: hudRef.current.nearestCityName,
+      },
+      {
+        onStatusChange: (s) => setSocialStatus(s),
+        onSync: (payload) => {
+          setSocialSelf(payload.self);
+          setSocialFriends(payload.friends);
+          setIncomingRequests(payload.incomingRequests);
+          setOutgoingRequests(payload.outgoingRequests);
+        },
+        onFriendUpdate: (friend) => {
+          setSocialFriends((prev) => {
+            const idx = prev.findIndex((f) => f.userId === friend.userId);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = friend;
+              return next;
+            }
+            return [friend, ...prev];
+          });
+        },
+        onFriendRemove: (fid) => {
+          setSocialFriends((prev) => prev.filter((f) => f.userId !== fid));
+        },
+        onRequestIncoming: (req) => {
+          const myUid = socialClient.getUserId();
+          if (req.toUserId === myUid) {
+            setIncomingRequests((prev) =>
+              prev.some((r) => r.id === req.id) ? prev : [req, ...prev]
+            );
+            showToast(`${req.fromProfile.name} arkadaşlık isteği gönderdi`);
+          } else if (req.fromUserId === myUid) {
+            setOutgoingRequests((prev) =>
+              prev.some((r) => r.id === req.id) ? prev : [req, ...prev]
+            );
+          }
+        },
+        onRequestRemoved: (reqId) => {
+          setIncomingRequests((prev) => prev.filter((r) => r.id !== reqId));
+          setOutgoingRequests((prev) => prev.filter((r) => r.id !== reqId));
+        },
+        onDmHistory: (peerUserId, messages) => {
+          setDmMessages((prev) => ({ ...prev, [peerUserId]: messages }));
+        },
+        onDmMessage: (msg, peerUserId) => {
+          setDmMessages((prev) => {
+            const existing = prev[peerUserId] ?? [];
+            if (existing.some((m) => m.id === msg.id)) return prev;
+            return { ...prev, [peerUserId]: [...existing, msg] };
+          });
+          const myUid = socialClient.getUserId();
+          if (msg.fromUserId !== myUid) {
+            const viewingThisChat =
+              modalRef.current === 'phone' && openDmPeerRef.current === peerUserId;
+            if (viewingThisChat) {
+              socialClient.markDmRead(peerUserId);
+            } else {
+              showToast(`Yeni mesaj: ${msg.text.slice(0, 48)}`);
+            }
+          }
+        },
+        onSearchResults: (results) => setSocialSearchResults(results),
+        onNotice: (message) => showToast(message),
+      }
+    );
+    socialClient.start();
+    socialClientRef.current = socialClient;
+
     engineRef.current = engine;
     const initTruckId = saveRef.current.activeTruckId;
     engine.setLivery(saveRef.current.truckLiveries[initTruckId] ?? 'solid');
@@ -483,6 +585,8 @@ export default function App() {
     }
 
     return () => {
+      socialClient.dispose();
+      socialClientRef.current = null;
       callManager.dispose();
       callRef.current = null;
       mpClient.disconnect();
@@ -491,6 +595,28 @@ export default function App() {
       engineRef.current = null;
     };
   }, []);
+
+  // Keep friend profile & room presence synced when driver name, paint, city, or convoy room changes
+  const activePaintHex = save.truckPaints[save.activeTruckId] ?? '#e2e8f0';
+  useEffect(() => {
+    socialClientRef.current?.updateProfile({
+      name: driverName,
+      paintHex: activePaintHex,
+      cityName: hud.nearestCityName,
+    });
+  }, [driverName, activePaintHex, hud.nearestCityName]);
+
+  useEffect(() => {
+    socialClientRef.current?.updateRoomCode(
+      mpStatus === 'connected' && mpRoom ? mpRoom : null
+    );
+  }, [mpStatus, mpRoom]);
+
+  useEffect(() => {
+    if (modal !== 'phone') {
+      openDmPeerRef.current = null;
+    }
+  }, [modal]);
 
   // Enter / Space starts from Title screen; Escape closes modals or resumes from Pause cleanly
   useEffect(() => {
@@ -559,6 +685,15 @@ export default function App() {
           openModal('phone');
           return;
         }
+      }
+      if (
+        e.code === 'KeyJ' &&
+        !(e.target instanceof HTMLInputElement) &&
+        !(e.target instanceof HTMLTextAreaElement)
+      ) {
+        e.preventDefault();
+        engineRef.current?.toggleEzanPreview();
+        return;
       }
       if (screen === 'playing' && modal === 'none' && (e.code === 'KeyG' || e.code === 'KeyY')) {
         const station = hudRef.current.nearStation;
@@ -1154,12 +1289,12 @@ export default function App() {
   };
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#0d1014]">
+    <div className="relative w-full h-[100dvh] overflow-hidden bg-[#0d1014]">
       {/* Isolated WebGL canvas mount point */}
       <div
         ref={canvasHostRef}
         data-testid="game-canvas"
-        className="fixed inset-0 w-full h-full"
+        className="fixed inset-0 w-full h-[100dvh]"
       />
 
       {/* Title Screen */}
@@ -1184,6 +1319,8 @@ export default function App() {
           onOpenJobs={handleOpenJobs}
           onOpenGarage={handleOpenGarage}
           onOpenMultiplayer={handleOpenMultiplayer}
+          onOpenFriends={() => handleOpenPhone('friends')}
+          socialBadgeCount={socialBadgeCount}
           onOpenSettings={handleOpenSettings}
           onOpenMusic={handleOpenMusic}
           musicPlaying={musicPlaying}
@@ -1209,6 +1346,7 @@ export default function App() {
             onOpenMusic={handleOpenMusic}
             onOpenPhone={handleOpenDefaultPhone}
             hasIncomingCall={callState.phase === 'ringing'}
+            socialBadgeCount={socialBadgeCount}
             musicPlaying={musicPlaying}
             onToggleTouch={handleToggleTouch}
             touchEnabled={touchEnabled}
@@ -1236,6 +1374,7 @@ export default function App() {
             activeDestinationId={activeJob?.destinationCityId}
             remotePlayers={remotePlayers}
             wheelRotationDeg={save.wheelSettings.steeringRotationDeg}
+            onBoardPassengers={() => engineRef.current?.boardPassengers()}
           />
           {touchEnabled && (
             <TouchControls
@@ -1377,6 +1516,9 @@ export default function App() {
           onCopyCode={handleCopyRoomCode}
           onCopyLink={handleCopyInviteLink}
           onDriverNameChange={updateStoredDriverName}
+          onAddFriendByName={(targetName) => {
+            socialClientRef.current?.sendFriendRequestByName(targetName);
+          }}
           onClose={closeModal}
         />
       )}
@@ -1454,6 +1596,30 @@ export default function App() {
             void callRef.current?.flipCamera();
           }}
           onToast={showToast}
+          socialStatus={socialStatus}
+          socialSelf={socialSelf}
+          friends={socialFriends}
+          incomingRequests={incomingRequests}
+          outgoingRequests={outgoingRequests}
+          socialSearchResults={socialSearchResults}
+          dmMessages={dmMessages}
+          onSocialSearch={(q) => socialClientRef.current?.searchUsers(q)}
+          onSocialSendRequest={(code) => socialClientRef.current?.sendFriendRequest(code)}
+          onSocialRespondRequest={(id, accept) =>
+            socialClientRef.current?.respondToRequest(id, accept)
+          }
+          onSocialRemoveFriend={(fid) => socialClientRef.current?.removeFriend(fid)}
+          onSocialOpenChat={(peerId) => {
+            openDmPeerRef.current = peerId;
+            socialClientRef.current?.loadDmHistory(peerId);
+          }}
+          onSocialSendDm={(peerId, text, roomInviteCode) =>
+            socialClientRef.current?.sendDm(peerId, text, roomInviteCode)
+          }
+          onSocialJoinRoom={(roomCode) => {
+            handleJoinMpRoom({ room: roomCode, createIfMissing: false }, driverNameRef.current);
+            openModal('multiplayer');
+          }}
         />
       )}
 

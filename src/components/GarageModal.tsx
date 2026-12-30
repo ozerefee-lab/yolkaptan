@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
   ChevronUp,
+  Download,
   Fuel,
   RotateCw,
   Sparkles,
@@ -30,7 +31,7 @@ import type {
   SuspensionStiffnessMode,
   TruckAccessories,
 } from '../game/types';
-import { GarageShowroom3D } from './GarageShowroom3D';
+import { GarageShowroom3D, type GarageShowroom3DHandle } from './GarageShowroom3D';
 
 interface GarageModalProps {
   save: SaveData;
@@ -70,6 +71,8 @@ export function GarageModal({
   const [accFilter, setAccFilter] = useState<'all' | AccessoryCategory>('all');
   const [dockOpen, setDockOpen] = useState(true);
   const [previewTruckId, setPreviewTruckId] = useState<string>(save.activeTruckId);
+  const [exportState, setExportState] = useState<'idle' | 'busy' | 'done'>('idle');
+  const showroomRef = useRef<GarageShowroom3DHandle | null>(null);
 
   const previewTruck =
     TRUCK_CATALOG.find((t) => t.id === previewTruckId) ?? TRUCK_CATALOG[0];
@@ -120,6 +123,7 @@ export function GarageModal({
     >
       {/* Full-Screen Live Interactive 3D Showroom */}
       <GarageShowroom3D
+        ref={showroomRef}
         selectedTruck={previewTruck}
         paintHex={activePaint}
         livery={activeLivery}
@@ -161,6 +165,37 @@ export function GarageModal({
 
         {/* Right: Actions */}
         <div className="pointer-events-auto flex items-center gap-2">
+          <button
+            type="button"
+            disabled={exportState === 'busy'}
+            onClick={async () => {
+              if (!showroomRef.current) return;
+              setExportState('busy');
+              try {
+                await showroomRef.current.exportActiveGlb(`yolkaptan-${previewTruck.id}`);
+                setExportState('done');
+                setTimeout(() => setExportState('idle'), 2200);
+              } catch {
+                setExportState('idle');
+              }
+            }}
+            title="Aktif aracı PBR materyalleriyle Blender için .glb olarak indir"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-sky-500/45 text-sky-200 text-xs font-semibold cursor-pointer hover:brightness-110 disabled:opacity-60 shadow-lg"
+            style={{ backgroundColor: 'rgba(12, 74, 110, 0.88)' }}
+          >
+            {exportState === 'done' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-300" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {exportState === 'busy'
+                ? 'Hazırlanıyor...'
+                : exportState === 'done'
+                ? 'İndirildi'
+                : 'Blender (.glb)'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={onRepairRefuel}

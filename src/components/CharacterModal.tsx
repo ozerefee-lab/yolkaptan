@@ -109,7 +109,7 @@ export function CharacterModal({
       aria-label="Şoför Özelleştirme"
       className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5 bg-black/75 text-slate-100"
     >
-      <div className="relative w-full max-w-[920px] h-[min(92vh,670px)] rounded-2xl border border-white/15 bg-[#0d121b] shadow-2xl overflow-hidden flex flex-col">
+      <div className="relative w-full max-w-[920px] h-[min(92dvh,670px)] rounded-2xl border border-white/15 bg-[#0d121b] shadow-2xl overflow-hidden flex flex-col">
         {/* Top Header */}
         <div className="shrink-0 px-4 py-3 border-b border-white/10 bg-[#111824] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">

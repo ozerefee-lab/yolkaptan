@@ -239,7 +239,7 @@ export function MapModal({
         role="dialog"
         aria-modal="true"
         aria-label="Türkiye Yol Haritası"
-        className="w-full max-w-6xl h-[90vh] flex flex-col rounded-xl border border-white/15 bg-[#0e131b] text-slate-100 shadow-2xl overflow-hidden"
+        className="w-full max-w-6xl h-[90dvh] flex flex-col rounded-xl border border-white/15 bg-[#0e131b] text-slate-100 shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-white/10 bg-[#111722]">

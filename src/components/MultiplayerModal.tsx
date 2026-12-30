@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -58,6 +59,7 @@ interface MultiplayerModalProps {
   onCopyCode: (roomCode: string) => void;
   onCopyLink: (roomCode: string) => void;
   onDriverNameChange: (name: string) => void;
+  onAddFriendByName?: (name: string) => void;
   onClose: () => void;
 }
 
@@ -105,6 +107,7 @@ export function MultiplayerModal({
   onCopyCode,
   onCopyLink,
   onDriverNameChange,
+  onAddFriendByName,
   onClose,
 }: MultiplayerModalProps) {
   const [tab, setTab] = useState<LobbyTab>('join');
@@ -458,15 +461,28 @@ export function MultiplayerModal({
                             </div>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => onTeleportToPlayer(p)}
-                            title="Bu sürücünün arkasına ışınlan"
-                            className="h-8 px-2.5 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-                          >
-                            <Navigation className="w-3 h-3" />
-                            <span>Yanına Git</span>
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onAddFriendByName && (
+                              <button
+                                type="button"
+                                onClick={() => onAddFriendByName(p.name)}
+                                title={`${p.name} kullanıcısını arkadaş ekle`}
+                                aria-label={`${p.name} arkadaş ekle`}
+                                className="h-8 w-8 rounded-md bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/40 text-amber-200 flex items-center justify-center cursor-pointer"
+                              >
+                                <UserPlus className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onTeleportToPlayer(p)}
+                              title="Bu sürücünün arkasına ışınlan"
+                              className="h-8 px-2.5 rounded-md bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/40 text-sky-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                            >
+                              <Navigation className="w-3 h-3" />
+                              <span>Yanına Git</span>
+                            </button>
+                          </div>
                         </div>
                       ))
                     )}

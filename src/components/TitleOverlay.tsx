@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { ChevronRight, Cloud, CloudFog, CloudLightning, CloudRain, Map as MapIcon, Moon, Music2, Package, Play, Sliders, Sun, Sunrise, User, Users, Warehouse } from 'lucide-react';
+import { ChevronRight, Cloud, CloudFog, CloudLightning, CloudRain, Map as MapIcon, MessageCircle, Moon, Music2, Package, Play, Sliders, Sun, Sunrise, User, Users, Warehouse } from 'lucide-react';
 import { UPSCALE_PRESETS } from '../game/casShader';
 import { formatMoneyTRY } from '../game/economy';
 import type { TimeOfDay, UpscaleMode, WeatherType } from '../game/types';
@@ -23,6 +23,8 @@ interface TitleOverlayProps {
   onOpenJobs: () => void;
   onOpenGarage: () => void;
   onOpenMultiplayer: () => void;
+  onOpenFriends?: () => void;
+  socialBadgeCount?: number;
   onOpenSettings: () => void;
   onOpenMusic: () => void;
   musicPlaying: boolean;
@@ -65,6 +67,8 @@ export const TitleOverlay = memo(function TitleOverlay({
   onOpenJobs,
   onOpenGarage,
   onOpenMultiplayer,
+  onOpenFriends,
+  socialBadgeCount = 0,
   onOpenSettings,
   onOpenMusic,
   musicPlaying,
@@ -75,7 +79,7 @@ export const TitleOverlay = memo(function TitleOverlay({
   onChangeUpscaleMode,
 }: TitleOverlayProps) {
   return (
-    <div className="title-overlay-root fixed inset-0 z-20 flex flex-col sm:flex-row pointer-events-none overflow-hidden">
+    <div className="title-overlay-root fixed inset-0 h-[100dvh] max-h-[100dvh] z-20 flex flex-col sm:flex-row pointer-events-none overflow-hidden">
       {/* Subtle scrim so the open highway stays vivid on the right */}
       <div
         className="absolute inset-0 pointer-events-none"
@@ -86,8 +90,8 @@ export const TitleOverlay = memo(function TitleOverlay({
       />
 
       {/* Left Architectural Menu Rail */}
-      <aside className="title-rail relative z-10 pointer-events-auto w-full max-w-full min-w-0 sm:w-[360px] lg:w-[424px] h-full flex flex-col justify-between bg-[#0a0f17]/92 border-b sm:border-b-0 sm:border-r border-white/10 px-4 py-3 sm:px-5 sm:py-3.5 overflow-y-auto overflow-x-hidden sim-scroll">
-        <div className="min-w-0">
+      <aside className="title-rail relative z-10 pointer-events-auto w-full max-w-full min-w-0 sm:w-[368px] lg:w-[424px] h-full max-h-full flex flex-col justify-start bg-[#0a0f17]/92 border-b sm:border-b-0 sm:border-r border-white/10 px-4 py-3 sm:px-5 sm:py-3.5 overflow-y-auto overflow-x-hidden overscroll-contain sim-scroll">
+        <div className="min-w-0 shrink-0">
           {/* Brand Lockup */}
           <div className="title-brand-wrap mb-2">
             <svg
@@ -276,6 +280,32 @@ export const TitleOverlay = memo(function TitleOverlay({
               <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-amber-400 transition-colors shrink-0" />
             </button>
 
+            {onOpenFriends && (
+              <button
+                type="button"
+                onClick={onOpenFriends}
+                className="title-menu-btn w-full min-w-0 min-h-[44px] py-1.5 px-2 flex items-center justify-between gap-2 text-left hover:bg-white/6 transition-colors cursor-pointer group"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <MessageCircle className="w-4 h-4 text-pink-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="title-item-label text-[13px] font-semibold text-slate-100 truncate flex items-center gap-1.5">
+                      <span>Arkadaşlar &amp; Sohbet</span>
+                      {socialBadgeCount > 0 && (
+                        <span className="px-1.5 min-w-[18px] h-[18px] rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                          {socialBadgeCount > 9 ? '9+' : socialBadgeCount}
+                        </span>
+                      )}
+                    </div>
+                    <div className="title-item-desc text-[10.5px] text-slate-400 truncate">
+                      Kodla arkadaş ekle, özel mesajlaş ve davet et
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="title-item-chevron w-4 h-4 text-slate-500 group-hover:text-pink-400 transition-colors shrink-0" />
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onOpenSettings}
@@ -335,7 +365,7 @@ export const TitleOverlay = memo(function TitleOverlay({
         </div>
 
         {/* Bottom Live Scene Quick-Selectors */}
-        <div className="title-quick-wrap pt-2 mt-2 space-y-2 min-w-0">
+        <div className="title-quick-wrap shrink-0 mt-auto pt-2 space-y-2 min-w-0">
           <div className="min-w-0">
             <div className="title-quick-label text-[10.5px] font-medium text-slate-400 mb-1 truncate">Günün Saati</div>
             <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-white/5">

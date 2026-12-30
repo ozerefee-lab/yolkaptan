@@ -26,6 +26,13 @@ import type { MultiplayerStatus } from '../game/multiplayer';
 import type { ReelItem } from '../game/reels';
 import { ReelsAudioEngine } from '../game/reelsAudio';
 import { ReelsFeed } from './ReelsFeed';
+import { FriendsTab } from './FriendsTab';
+import type {
+  DirectMessageRecord,
+  FriendRequestEntry,
+  FriendSummary,
+  SocialProfile,
+} from '../game/types';
 import {
   PHOTO_FILTERS,
   applyFilterAndCompress,
@@ -36,7 +43,7 @@ import {
   type YolGramPost,
 } from '../game/yolgram';
 
-export type PhoneTab = 'yolgram' | 'reels' | 'selfie' | 'calls';
+export type PhoneTab = 'yolgram' | 'reels' | 'friends' | 'selfie' | 'calls';
 
 interface YolPhoneModalProps {
   initialTab?: PhoneTab;
@@ -68,6 +75,20 @@ interface YolPhoneModalProps {
   onToggleCamera: () => void;
   onFlipCamera: () => void;
   onToast: (msg: string) => void;
+  socialStatus?: 'disconnected' | 'connecting' | 'ready';
+  socialSelf?: SocialProfile | null;
+  friends?: FriendSummary[];
+  incomingRequests?: FriendRequestEntry[];
+  outgoingRequests?: FriendRequestEntry[];
+  socialSearchResults?: SocialProfile[];
+  dmMessages?: Record<string, DirectMessageRecord[]>;
+  onSocialSearch?: (query: string) => void;
+  onSocialSendRequest?: (codeOrId: string) => void;
+  onSocialRespondRequest?: (requestId: string, accept: boolean) => void;
+  onSocialRemoveFriend?: (friendUserId: string) => void;
+  onSocialOpenChat?: (peerUserId: string) => void;
+  onSocialSendDm?: (peerUserId: string, text: string, roomInviteCode?: string | null) => void;
+  onSocialJoinRoom?: (roomCode: string) => void;
 }
 
 function formatCallDuration(sec: number): string {
@@ -106,10 +127,27 @@ export function YolPhoneModal({
   onToggleCamera,
   onFlipCamera,
   onToast,
+  socialStatus = 'disconnected',
+  socialSelf = null,
+  friends = [],
+  incomingRequests = [],
+  outgoingRequests = [],
+  socialSearchResults = [],
+  dmMessages = {},
+  onSocialSearch,
+  onSocialSendRequest,
+  onSocialRespondRequest,
+  onSocialRemoveFriend,
+  onSocialOpenChat,
+  onSocialSendDm,
+  onSocialJoinRoom,
 }: YolPhoneModalProps) {
   const [tab, setTab] = useState<PhoneTab>(
     callState.phase !== 'idle' ? 'calls' : initialTab
   );
+  const friendsBadgeCount =
+    incomingRequests.length +
+    friends.reduce((sum, f) => sum + (f.unreadCount || 0), 0);
   const sfxRef = useRef<ReelsAudioEngine | null>(null);
 
   const getSfx = () => {
@@ -640,6 +678,28 @@ export function YolPhoneModal({
             </div>
           )}
 
+          {/* TAB: FRIENDS & DIRECT CHAT */}
+          {tab === 'friends' && (
+            <FriendsTab
+              status={socialStatus}
+              selfProfile={socialSelf}
+              friends={friends}
+              incomingRequests={incomingRequests}
+              outgoingRequests={outgoingRequests}
+              searchResults={socialSearchResults}
+              activeDmMessages={dmMessages}
+              activeRoomCode={mpStatus === 'connected' && mpRoom ? mpRoom : null}
+              onSearch={(q) => onSocialSearch?.(q)}
+              onSendRequest={(code) => onSocialSendRequest?.(code)}
+              onRespondRequest={(id, accept) => onSocialRespondRequest?.(id, accept)}
+              onRemoveFriend={(fid) => onSocialRemoveFriend?.(fid)}
+              onOpenChat={(peerId) => onSocialOpenChat?.(peerId)}
+              onSendDm={(peerId, text, roomCode) => onSocialSendDm?.(peerId, text, roomCode)}
+              onJoinRoomCode={(code) => onSocialJoinRoom?.(code)}
+              onToast={onToast}
+            />
+          )}
+
           {/* TAB 3: REAL AUDIO & VIDEO CALLING */}
           {tab === 'calls' && (
             <div className="p-3 space-y-3 h-full flex flex-col">
@@ -852,7 +912,7 @@ export function YolPhoneModal({
         </div>
 
         {/* Bottom Dock Navigation */}
-        <div className="shrink-0 grid grid-cols-4 bg-[#0d121a] border-t border-white/10 px-1.5 py-2">
+        <div className="shrink-0 grid grid-cols-5 bg-[#0d121a] border-t border-white/10 px-1 py-2">
           <button
             type="button"
             onClick={() => {
@@ -864,7 +924,7 @@ export function YolPhoneModal({
             }`}
           >
             <ImageIcon className="w-4 h-4" />
-            <span className="text-[10px] font-semibold">YolGram</span>
+            <span className="text-[9.5px] font-semibold">YolGram</span>
           </button>
           <button
             type="button"
@@ -878,7 +938,26 @@ export function YolPhoneModal({
             }`}
           >
             <Film className="w-4 h-4" />
-            <span className="text-[10px] font-semibold">Reels</span>
+            <span className="text-[9.5px] font-semibold">Reels</span>
+          </button>
+          <button
+            type="button"
+            data-testid="phone-tab-friends"
+            onClick={() => {
+              getSfx().playPhoneTap();
+              setTab('friends');
+            }}
+            className={`relative flex flex-col items-center gap-0.5 py-1 rounded-lg cursor-pointer ${
+              tab === 'friends' ? 'text-amber-400' : 'text-slate-400'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span className="text-[9.5px] font-semibold">Arkadaş</span>
+            {friendsBadgeCount > 0 && (
+              <span className="absolute -top-0.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                {friendsBadgeCount > 9 ? '9+' : friendsBadgeCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -891,7 +970,7 @@ export function YolPhoneModal({
             }`}
           >
             <Camera className="w-4 h-4" />
-            <span className="text-[10px] font-semibold">Selfie</span>
+            <span className="text-[9.5px] font-semibold">Selfie</span>
           </button>
           <button
             type="button"
@@ -904,9 +983,9 @@ export function YolPhoneModal({
             }`}
           >
             <Phone className="w-4 h-4" />
-            <span className="text-[10px] font-semibold">Aramalar</span>
+            <span className="text-[9.5px] font-semibold">Aramalar</span>
             {callState.phase === 'ringing' && (
-              <span className="absolute top-0.5 right-4 w-2 h-2 rounded-full bg-emerald-400" />
+              <span className="absolute top-0.5 right-3 w-2 h-2 rounded-full bg-emerald-400" />
             )}
           </button>
         </div>

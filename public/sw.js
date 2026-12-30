@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'yolkaptan-shell-v2';
+const SHELL_CACHE = 'yolkaptan-shell-v25';
 const TILE_CACHE = 'yolkaptan-tiles-v1';
 const FONT_CACHE = 'yolkaptan-fonts-v1';
 
@@ -77,10 +77,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // SPA navigation: network-first with cached app shell fallback
+  // SPA navigation: network-first bypassing HTTP cache so iOS Safari/PWA always picks up new deploys immediately
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((resp) => {
           if (resp && resp.ok) {
             const copy = resp.clone();
@@ -93,20 +93,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin static assets: stale-while-revalidate
+  // Same-origin static assets: network-first with cache fallback so deploys reflect immediately
   if (url.origin === self.location.origin) {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
-        const cached = await cache.match(request);
-        const networkPromise = fetch(request)
-          .then((resp) => {
-            if (resp && resp.ok) {
-              cache.put(request, resp.clone());
-            }
-            return resp;
-          })
-          .catch(() => cached);
-        return cached || networkPromise;
+        try {
+          const resp = await fetch(request, { cache: 'no-cache' });
+          if (resp && resp.ok) {
+            cache.put(request, resp.clone());
+          }
+          return resp;
+        } catch {
+          const cached = await cache.match(request);
+          return cached || Response.error();
+        }
       })
     );
   }

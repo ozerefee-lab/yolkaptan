@@ -47,7 +47,7 @@ interface PuffParticle {
   vz: number;
   sizeStart: number;
   sizeEnd: number;
-  kind: 'smoke' | 'spray' | 'dust';
+  kind: 'smoke' | 'spray' | 'dust' | 'mote' | 'tiresmoke';
 }
 
 interface BirdActor {
@@ -75,18 +75,20 @@ export class HighwayAtmosphere {
   private rainOffsets: Float32Array;
   private rainSpeeds: Float32Array;
 
-  // Dynamic particle pool (exhaust smoke, tire spray, off-road dust)
-  private puffCount = 110;
+  // Dynamic particle pool (exhaust smoke, tire spray, off-road dust, ambient motes/mist)
+  private puffCount = 140;
   private puffs: PuffParticle[] = [];
   private puffMesh: THREE.InstancedMesh;
   private puffCursor = 0;
   private puffSpawnAccum = 0;
   private spraySpawnAccum = 0;
   private dustSpawnAccum = 0;
+  private moteSpawnAccum = 0;
+  private tireSmokeAccum = 0;
 
   // High-altitude drifting 3D cloud deck
   private cloudGroup = new THREE.Group();
-  private cloudMats: Array<THREE.MeshStandardMaterial | THREE.MeshLambertMaterial> = [];
+  private cloudMats: THREE.MeshStandardMaterial[] = [];
   private clouds: Array<{ mesh: THREE.Group; speed: number; baseX: number }> = [];
 
   // Flocking birds (seagulls / anatolian birds)
@@ -180,21 +182,14 @@ export class HighwayAtmosphere {
 
     // 3. Drifting 3D Volumetric Cloud Deck (opaque & lighter on phones to eliminate alpha overdraw!)
     const isMob = Boolean(opts?.mobile || opts?.lowEnd);
-    const cloudMatMain = isMob
-      ? new THREE.MeshLambertMaterial({
-          color: 0xffffff,
-          transparent: false,
-          opacity: 1.0,
-          fog: true,
-        })
-      : new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          roughness: 0.96,
-          metalness: 0.0,
-          transparent: true,
-          opacity: 0.86,
-          fog: true,
-        });
+    const cloudMatMain = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.96,
+      metalness: 0.0,
+      transparent: !isMob,
+      opacity: isMob ? 1.0 : 0.86,
+      fog: true,
+    });
     this.cloudMats.push(cloudMatMain);
     const puffSph = new THREE.SphereGeometry(1, isMob ? 6 : 10, isMob ? 4 : 8);
     const cloudClusters = opts?.lowEnd ? 5 : isMob ? 7 : 24;
@@ -226,9 +221,7 @@ export class HighwayAtmosphere {
     // 4. Flocking Birds (V-formation soaring high above the highway)
     const wingGeo = new THREE.BoxGeometry(1.15, 0.08, 0.42);
     const birdBodyGeo = new THREE.BoxGeometry(0.24, 0.16, 0.65);
-    const birdMat = isMob
-      ? new THREE.MeshLambertMaterial({ color: 0xf1f5f9 })
-      : new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.78 });
+    const birdMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.78 });
     const flockCenters = isMob
       ? [{ x: 0, z: -20, alt: 46, r: 95 }]
       : [
@@ -319,6 +312,10 @@ export class HighwayAtmosphere {
       _pColor.setRGB(0.38, 0.4, 0.43);
     } else if (kind === 'spray') {
       _pColor.setRGB(0.76, 0.85, 0.94);
+    } else if (kind === 'mote') {
+      _pColor.setRGB(0.98, 0.92, 0.78);
+    } else if (kind === 'tiresmoke') {
+      _pColor.setRGB(0.92, 0.93, 0.95);
     } else {
       _pColor.setRGB(0.72, 0.61, 0.45);
     }
@@ -335,6 +332,7 @@ export class HighwayAtmosphere {
     tSec: number;
     camera: THREE.Camera;
     truckX: number;
+    truckY?: number;
     truckZ: number;
     truckHeading: number;
     speedMs: number;
@@ -345,6 +343,7 @@ export class HighwayAtmosphere {
     headlightsOn: boolean;
     particlesEnabled: boolean;
     volumetricBeams: boolean;
+    hardBraking?: boolean;
     onThunder?: () => void;
   }): void {
     const {
@@ -352,6 +351,7 @@ export class HighwayAtmosphere {
       tSec,
       camera,
       truckX,
+      truckY = 0.08,
       truckZ,
       truckHeading,
       speedMs,
@@ -362,8 +362,10 @@ export class HighwayAtmosphere {
       headlightsOn,
       particlesEnabled,
       volumetricBeams,
+      hardBraking = false,
       onThunder,
     } = params;
+    const baseY = truckY - 0.08;
 
     const isRain = weather === 'rain' || weather === 'storm';
     const isStorm = weather === 'storm';
@@ -432,7 +434,7 @@ export class HighwayAtmosphere {
       (timeOfDay === 'night' || timeOfDay === 'sunset' || isRain || weather === 'fog');
     this.beamGroup.visible = showBeams;
     if (showBeams) {
-      this.beamGroup.position.set(truckX, 0.08, truckZ);
+      this.beamGroup.position.set(truckX, truckY, truckZ);
       this.beamGroup.rotation.y = truckHeading;
       this.beamMat.opacity =
         timeOfDay === 'night'
@@ -466,7 +468,7 @@ export class HighwayAtmosphere {
           this.rainOffsets[idx3 + 2] = (Math.random() - 0.5) * 76;
         }
         const rx = truckX + this.rainOffsets[idx3];
-        const ry = this.rainOffsets[idx3 + 1];
+        const ry = baseY + this.rainOffsets[idx3 + 1];
         const rz = truckZ + this.rainOffsets[idx3 + 2];
         const i6 = i * 6;
         arr[i6] = rx;
@@ -499,7 +501,7 @@ export class HighwayAtmosphere {
       this.spawnPuff(
         'smoke',
         sx,
-        3.15,
+        baseY + 3.15,
         sz,
         (Math.random() - 0.5) * 0.6 - sinH * absSpd * 0.14,
         1.6 + throttle * 1.8,
@@ -521,7 +523,7 @@ export class HighwayAtmosphere {
           this.spawnPuff(
             'spray',
             wx + (Math.random() - 0.5) * 0.3,
-            0.42,
+            baseY + 0.42,
             wz + (Math.random() - 0.5) * 0.3,
             (Math.random() - 0.5) * 1.1 - sinH * absSpd * 0.12,
             0.55 + Math.random() * 0.7,
@@ -545,7 +547,7 @@ export class HighwayAtmosphere {
           this.spawnPuff(
             'dust',
             wx,
-            0.35,
+            baseY + 0.35,
             wz,
             (Math.random() - 0.5) * 1.4,
             0.8 + Math.random() * 0.9,
@@ -555,6 +557,55 @@ export class HighwayAtmosphere {
             1.0 + Math.random() * 0.45
           );
         });
+      }
+    }
+
+    // 3b. Hard-brake white rubber tire smoke behind rear duals on dry asphalt
+    if (hardBraking && !isRain && !offRoad && absSpd > 7.5) {
+      this.tireSmokeAccum += dt;
+      if (this.tireSmokeAccum >= (this.isMobile ? 0.08 : 0.042)) {
+        this.tireSmokeAccum = 0;
+        [-1.04, 1.04].forEach((side) => {
+          const wx = truckX - sinH * 2.3 + rightX * side;
+          const wz = truckZ - cosH * 2.3 + rightZ * side;
+          this.spawnPuff(
+            'tiresmoke',
+            wx + (Math.random() - 0.5) * 0.28,
+            baseY + 0.38,
+            wz + (Math.random() - 0.5) * 0.28,
+            (Math.random() - 0.5) * 1.15 - sinH * absSpd * 0.08,
+            0.85 + Math.random() * 0.75,
+            (Math.random() - 0.5) * 1.15 - cosH * absSpd * 0.08,
+            0.48,
+            2.35,
+            0.82 + Math.random() * 0.35
+          );
+        });
+      }
+    }
+
+    // 4. Drifting golden atmospheric dust motes / fog wisps around truck (zero-cost on existing InstancedMesh pool)
+    if (!this.isMobile && (weather === 'fog' || timeOfDay === 'morning' || timeOfDay === 'sunset')) {
+      this.moteSpawnAccum += dt;
+      const moteInterval = weather === 'fog' ? 0.14 : 0.24;
+      if (this.moteSpawnAccum >= moteInterval) {
+        this.moteSpawnAccum = 0;
+        const spread = weather === 'fog' ? 28 : 24;
+        const mx = truckX + sinH * 14 + (Math.random() - 0.5) * spread;
+        const mz = truckZ + cosH * 14 + (Math.random() - 0.5) * spread;
+        const my = baseY + (weather === 'fog' ? 1.2 + Math.random() * 4.5 : 1.0 + Math.random() * 6.5);
+        this.spawnPuff(
+          'mote',
+          mx,
+          my,
+          mz,
+          (Math.random() - 0.5) * 0.9,
+          0.12 + (Math.random() - 0.5) * 0.22,
+          (Math.random() - 0.5) * 0.9,
+          weather === 'fog' ? 1.8 : 0.14,
+          weather === 'fog' ? 3.8 : 0.34,
+          weather === 'fog' ? 2.4 : 2.8
+        );
       }
     }
 
@@ -574,10 +625,12 @@ export class HighwayAtmosphere {
         continue;
       }
       const frac = p.life / p.maxLife;
+      const easeOut = 1 - (1 - frac) * (1 - frac);
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      const sz = (p.sizeStart + (p.sizeEnd - p.sizeStart) * frac) * (1 - frac * 0.25);
+      const fadeEnvelope = p.kind === 'mote' ? Math.sin(frac * Math.PI) : 1 - frac * 0.28;
+      const sz = (p.sizeStart + (p.sizeEnd - p.sizeStart) * easeOut) * Math.max(0.05, fadeEnvelope);
       _dummy.position.set(p.x, p.y, p.z);
       _dummy.quaternion.copy(camera.quaternion);
       _dummy.scale.set(sz, sz, sz);

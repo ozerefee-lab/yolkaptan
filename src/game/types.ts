@@ -366,6 +366,13 @@ export interface HudSnapshot {
   suspensionStiffness?: SuspensionStiffnessMode;
   suspensionTravelCm?: number;
   isBus?: boolean;
+  passengerCount: number;
+  maxPassengers: number;
+  boardingAvailable: boolean;
+  nextPrayerLabel?: string;
+  nextPrayerTime?: string;
+  ezanActive?: boolean;
+  ezanPrayerName?: string;
 }
 
 export interface RemotePlayerState {
@@ -434,3 +441,46 @@ export interface TouchInputState {
   brake: boolean;
   handbrake: boolean;
 }
+
+export interface SocialProfile {
+  userId: string;
+  friendCode: string;
+  name: string;
+  paintHex: string;
+  online: boolean;
+  roomCode?: string | null;
+  cityName?: string | null;
+  lastSeenAt?: number;
+}
+
+export interface FriendRequestEntry {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  fromProfile: SocialProfile;
+  toProfile: SocialProfile;
+  createdAt: number;
+}
+
+export interface DirectMessageRecord {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  text: string;
+  createdAt: number;
+  roomInviteCode?: string | null;
+}
+
+export interface FriendSummary extends SocialProfile {
+  unreadCount: number;
+  lastMessage?: DirectMessageRecord | null;
+}
+
+export interface SocialSnapshot {
+  status: 'disconnected' | 'connecting' | 'ready';
+  self: SocialProfile | null;
+  friends: FriendSummary[];
+  incomingRequests: FriendRequestEntry[];
+  outgoingRequests: FriendRequestEntry[];
+}
+

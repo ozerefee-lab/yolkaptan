@@ -15,6 +15,7 @@ import {
   createTurkishFlagTexture,
   type DashboardGaugeState,
 } from './textures';
+import { createBrushedMetalMaps, createTireTreadNormalMap } from './proceduralPBR';
 
 export interface BuildTruckOptions {
   lightweight?: boolean;
@@ -101,37 +102,61 @@ const lugNutsGeo: THREE.BufferGeometry = (() => {
   return mergeGeometries(parts, false) ?? new THREE.BoxGeometry(0.01, 0.01, 0.01);
 })();
 
-const tireMat = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.90, metalness: 0.05 });
+const tireTreadNormal = createTireTreadNormalMap(4);
+const chassisMetalMaps = createBrushedMetalMaps(4);
+const tireMat = new THREE.MeshStandardMaterial({
+  color: 0x15181c,
+  normalMap: tireTreadNormal,
+  normalScale: new THREE.Vector2(1.05, 1.05),
+  roughness: 0.9,
+  metalness: 0.05,
+});
 const sidewallMat = new THREE.MeshStandardMaterial({ color: 0x1e2228, roughness: 0.82, metalness: 0.08 });
-const rimMat = new THREE.MeshStandardMaterial({ color: 0xd8dfe8, roughness: 0.22, metalness: 0.92 });
-const dishMat = new THREE.MeshStandardMaterial({ color: 0x9aa4b2, roughness: 0.32, metalness: 0.85 });
-const hubMat = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.45, metalness: 0.72 });
-const chassisMat = new THREE.MeshStandardMaterial({ color: 0x1b2028, roughness: 0.62, metalness: 0.58 });
-const chromeMat = new THREE.MeshStandardMaterial({ color: 0xedf2f7, roughness: 0.13, metalness: 0.96 });
-const brushedSteelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.36, metalness: 0.82 });
-const darkTrimMat = new THREE.MeshStandardMaterial({ color: 0x1f252e, roughness: 0.72, metalness: 0.18 });
+const rimMat = new THREE.MeshStandardMaterial({ color: 0xd8dfe8, roughness: 0.14, metalness: 0.95, envMapIntensity: 1.32 });
+const dishMat = new THREE.MeshStandardMaterial({ color: 0x9aa4b2, roughness: 0.24, metalness: 0.88, envMapIntensity: 1.18 });
+const hubMat = new THREE.MeshStandardMaterial({ color: 0x181c22, roughness: 0.42, metalness: 0.72 });
+const chassisMat = new THREE.MeshStandardMaterial({
+  color: 0x1b2028,
+  normalMap: chassisMetalMaps.normalMap,
+  normalScale: new THREE.Vector2(0.42, 0.42),
+  roughnessMap: chassisMetalMaps.roughnessMap,
+  roughness: 1.0,
+  metalness: 0.58,
+});
+const chromeMat = new THREE.MeshStandardMaterial({ color: 0xf4f7fb, roughness: 0.06, metalness: 0.99, envMapIntensity: 1.48 });
+const brushedSteelMat = new THREE.MeshStandardMaterial({
+  color: 0xa4b2c4,
+  normalMap: chassisMetalMaps.normalMap,
+  normalScale: new THREE.Vector2(0.48, 0.48),
+  roughnessMap: chassisMetalMaps.roughnessMap,
+  roughness: 0.9,
+  metalness: 0.88,
+  envMapIntensity: 1.22,
+});
+const darkTrimMat = new THREE.MeshStandardMaterial({ color: 0x1f252e, roughness: 0.68, metalness: 0.22 });
 const airBellowMat = new THREE.MeshStandardMaterial({ color: 0x14171c, roughness: 0.78, metalness: 0.12 });
-const damperStrutMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35, metalness: 0.65 });
+const damperStrutMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.32, metalness: 0.68 });
 
 const glassMat = new THREE.MeshPhysicalMaterial({
-  color: 0x3b78ad,
-  roughness: 0.06,
-  metalness: 0.12,
-  transparent: true,
-  opacity: 0.26,
-  depthWrite: false,
-  clearcoat: 0.7,
-  clearcoatRoughness: 0.08,
-  envMapIntensity: 0.9,
-  side: THREE.DoubleSide,
-});
-const glassMatLite = new THREE.MeshStandardMaterial({
-  color: 0x3b78ad,
-  roughness: 0.12,
-  metalness: 0.2,
+  color: 0x4585bd,
+  roughness: 0.04,
+  metalness: 0.18,
   transparent: true,
   opacity: 0.28,
   depthWrite: false,
+  clearcoat: 1.0,
+  clearcoatRoughness: 0.04,
+  envMapIntensity: 1.48,
+  side: THREE.DoubleSide,
+});
+const glassMatLite = new THREE.MeshStandardMaterial({
+  color: 0x4585bd,
+  roughness: 0.06,
+  metalness: 0.35,
+  transparent: true,
+  opacity: 0.32,
+  depthWrite: false,
+  envMapIntensity: 1.38,
   side: THREE.DoubleSide,
 });
 
@@ -805,17 +830,17 @@ function buildBusRig(
   const paintMaterial: THREE.MeshPhysicalMaterial | THREE.MeshStandardMaterial = lightweight
     ? new THREE.MeshStandardMaterial({
         color: new THREE.Color(paintHex),
-        roughness: 0.26,
-        metalness: 0.42,
-        envMapIntensity: 0.85,
+        roughness: 0.2,
+        metalness: 0.52,
+        envMapIntensity: 1.24,
       })
     : new THREE.MeshPhysicalMaterial({
         color: new THREE.Color(paintHex),
-        roughness: 0.20,
-        metalness: 0.50,
-        clearcoat: 0.86,
-        clearcoatRoughness: 0.08,
-        envMapIntensity: 0.92,
+        roughness: 0.14,
+        metalness: 0.56,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        envMapIntensity: 1.38,
       });
 
   const accentMat = new THREE.MeshStandardMaterial({
@@ -1584,17 +1609,17 @@ export function buildTruckRig(
   const paintMaterial: THREE.MeshPhysicalMaterial | THREE.MeshStandardMaterial = lightweight
     ? new THREE.MeshStandardMaterial({
         color: new THREE.Color(paintHex),
-        roughness: 0.28,
-        metalness: 0.44,
-        envMapIntensity: 0.85,
+        roughness: 0.2,
+        metalness: 0.54,
+        envMapIntensity: 1.24,
       })
     : new THREE.MeshPhysicalMaterial({
         color: new THREE.Color(paintHex),
-        roughness: 0.22,
-        metalness: 0.56,
-        clearcoat: 0.88,
-        clearcoatRoughness: 0.08,
-        envMapIntensity: 0.92,
+        roughness: 0.15,
+        metalness: 0.6,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        envMapIntensity: 1.38,
       });
 
   const accentMat = new THREE.MeshStandardMaterial({

@@ -1,11 +1,17 @@
-import { useEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { TRUCK_CATALOG } from '../game/catalog';
 import { getTargetRideHeightOffset } from '../game/physics';
 import { buildTruckRig, type BuiltTruckRig } from '../game/truckBuilder';
+import { createRawConcreteNormalMap } from '../game/proceduralPBR';
 import type { LiveryId, SuspensionSettings, TruckAccessories, TruckSpec } from '../game/types';
+
+export interface GarageShowroom3DHandle {
+  exportActiveGlb: (filenameBase?: string) => Promise<void>;
+}
 
 interface GarageShowroom3DProps {
   selectedTruck: TruckSpec;
@@ -131,18 +137,53 @@ interface ShowroomInternals {
   ) => void;
 }
 
-export function GarageShowroom3D({
-  selectedTruck,
-  paintHex,
-  livery,
-  accessories,
-  suspension,
-  onSelectBgTruck,
-}: GarageShowroom3DProps) {
-  const mountRef = useRef<HTMLDivElement | null>(null);
-  const internalsRef = useRef<ShowroomInternals | null>(null);
-  const onSelectBgTruckRef = useRef(onSelectBgTruck);
-  onSelectBgTruckRef.current = onSelectBgTruck;
+export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroom3DProps>(
+  function GarageShowroom3D(
+    {
+      selectedTruck,
+      paintHex,
+      livery,
+      accessories,
+      suspension,
+      onSelectBgTruck,
+    },
+    ref
+  ) {
+    const mountRef = useRef<HTMLDivElement | null>(null);
+    const internalsRef = useRef<ShowroomInternals | null>(null);
+    const onSelectBgTruckRef = useRef(onSelectBgTruck);
+    onSelectBgTruckRef.current = onSelectBgTruck;
+
+    useImperativeHandle(ref, () => ({
+      exportActiveGlb: async (filenameBase?: string) => {
+        const rig = internalsRef.current?.activeRig;
+        if (!rig) return;
+        const exporter = new GLTFExporter();
+        const safeName = (filenameBase || internalsRef.current?.activeTruckId || 'yolkaptan-arac')
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]+/g, '-');
+        const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+          exporter.parse(
+            rig.root,
+            (result) => {
+              if (result instanceof ArrayBuffer) resolve(result);
+              else reject(new Error('GLB export returned JSON instead of binary buffer'));
+            },
+            (err) => reject(err),
+            { binary: true, onlyVisible: true }
+          );
+        });
+        const blob = new Blob([buffer], { type: 'model/gltf-binary' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${safeName}.glb`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+      },
+    }));
 
   // Store latest initial props in refs for first mount
   const initPropsRef = useRef({ selectedTruck, paintHex, livery, accessories, suspension });
@@ -221,10 +262,15 @@ export function GarageShowroom3D({
 
     // Showroom Hall Architecture
     const floorTex = createFloorTileTexture(maxAniso);
+    const floorNormal = createRawConcreteNormalMap(maxAniso);
+    floorNormal.repeat.set(8, 7);
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTex,
-      roughness: 0.42,
-      metalness: 0.16,
+      normalMap: floorNormal,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.34,
+      metalness: 0.22,
+      envMapIntensity: 1.15,
     });
     const wallMat = new THREE.MeshStandardMaterial({
       color: 0x252d3a,
@@ -664,4 +710,5 @@ export function GarageShowroom3D({
   }, [selectedTruck, paintHex, livery, accessories, suspension]);
 
   return <div ref={mountRef} className="absolute inset-0 w-full h-full" />;
-}
+  }
+);

@@ -184,7 +184,7 @@ export function MusicPlayerModal({
         role="dialog"
         aria-modal="true"
         aria-label="Kabin Radyo & Spotify Müzik"
-        className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl border border-white/14 bg-[#0d121a] text-slate-100 shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-xl border border-white/14 bg-[#0d121a] text-slate-100 shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">

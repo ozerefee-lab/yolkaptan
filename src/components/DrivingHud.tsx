@@ -57,6 +57,7 @@ interface DrivingHudProps {
   onOpenMusic: () => void;
   onOpenPhone?: () => void;
   hasIncomingCall?: boolean;
+  socialBadgeCount?: number;
   musicPlaying: boolean;
   onToggleTouch: () => void;
   touchEnabled: boolean;
@@ -87,6 +88,7 @@ interface DrivingHudProps {
   onExitPassenger?: () => void;
   remotePlayers?: RemotePlayerState[];
   wheelRotationDeg?: number;
+  onBoardPassengers?: () => void;
 }
 
 const WEATHER_LABELS: Record<WeatherType, string> = {
@@ -117,6 +119,7 @@ export const DrivingHud = memo(function DrivingHud({
   onOpenMusic,
   onOpenPhone,
   hasIncomingCall = false,
+  socialBadgeCount = 0,
   musicPlaying,
   onToggleTouch,
   touchEnabled,
@@ -147,6 +150,7 @@ export const DrivingHud = memo(function DrivingHud({
   onExitPassenger,
   remotePlayers = [],
   wheelRotationDeg = 900,
+  onBoardPassengers,
 }: DrivingHudProps) {
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapBgCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -383,6 +387,18 @@ export const DrivingHud = memo(function DrivingHud({
                 </>
               )}
             </div>
+            {hud.nextPrayerTime && (
+              <div className="mt-1 pt-1 border-t border-white/10 flex items-center justify-between gap-2 text-[10px] sm:text-[11px]">
+                <span className={hud.ezanActive ? 'text-emerald-300 font-medium truncate flex items-center gap-1.5' : 'text-slate-400 truncate flex items-center gap-1.5'}>
+                  <span className="text-xs">🕌</span>
+                  <span className="truncate">
+                    {hud.ezanActive
+                      ? `${hud.ezanPrayerName} Ezanı Okunuyor`
+                      : `${hud.nextPrayerLabel}: ${hud.nextPrayerTime}`}
+                  </span>
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Top-Left GPS Minimap + Active Job Info (cleared from bottom-left steering arrows!) */}
@@ -660,9 +676,13 @@ export const DrivingHud = memo(function DrivingHud({
                 title="YolTelefon — Selfie, YolGram & Arama (T)"
               >
                 <Phone className={`w-4 h-4 ${hasIncomingCall ? 'text-emerald-300' : 'text-pink-400'}`} />
-                {hasIncomingCall && (
+                {hasIncomingCall ? (
                   <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 border border-[#0b0f14]" />
-                )}
+                ) : socialBadgeCount > 0 ? (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[17px] h-[17px] px-1 rounded-full bg-rose-500 text-white text-[9.5px] font-bold flex items-center justify-center border border-[#0b0f14]">
+                    {socialBadgeCount > 9 ? '9+' : socialBadgeCount}
+                  </span>
+                ) : null}
               </button>
             )}
 
@@ -1171,7 +1191,20 @@ export const DrivingHud = memo(function DrivingHud({
           )}
 
           {/* Transient Station / Delivery / Warning / Character action banner directly below dashboard/drawer */}
-          {hud.activeJob?.inDeliveryZone ? (
+          {hud.boardingAvailable ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onBoardPassengers?.();
+              }}
+              className="pointer-events-auto mt-1.5 flex items-center gap-2 px-3 py-1.5 rounded-md border font-display font-semibold text-xs tracking-wide bg-blue-950/95 hover:bg-blue-900 border-blue-400/70 text-blue-100 cursor-pointer shadow-lg animate-pulse"
+            >
+              <Users className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+              <span>Yolcuları Otobüse Al ({hud.passengerCount}/{hud.maxPassengers}) [P]</span>
+            </button>
+          ) : hud.activeJob?.inDeliveryZone ? (
             <div className="mt-1.5 px-3 py-1.5 rounded-md border font-display font-semibold text-xs sm:text-sm tracking-wide bg-emerald-950/95 border-emerald-400/60 text-emerald-200">
               Teslimat Alanındasınız — Yavaşlayın ve Durun
             </div>

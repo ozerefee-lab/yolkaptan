@@ -10,6 +10,7 @@
   #root {
     width: 100%;
     height: 100%;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
@@ -186,56 +187,48 @@ input[type='range'].sim-slider::-moz-range-thumb {
   animation: reelEqBar 0.7s ease-in-out infinite;
 }
 
-/* Mobile-safe title overlay (short landscape phones & notched screens) */
+/* Mobile & iPad-safe title overlay (zero clipping on iPad Mini 5, iPhone portrait & short landscape) */
 .title-rail {
-  padding-left: max(1rem, env(safe-area-inset-left));
-  padding-right: max(1rem, env(safe-area-inset-right));
-  padding-top: max(0.75rem, env(safe-area-inset-top));
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  padding-left: max(0.9rem, env(safe-area-inset-left));
+  padding-right: max(0.9rem, env(safe-area-inset-right));
+  padding-top: max(0.65rem, env(safe-area-inset-top));
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
+  -webkit-overflow-scrolling: touch;
 }
 
-@media (max-height: 560px) and (min-width: 520px) {
-  .title-overlay-root {
-    flex-direction: row;
-  }
-
+@media (min-width: 640px) {
   .title-rail {
-    width: min(308px, 46vw);
-    border-bottom: 0;
-    border-right: 1px solid rgba(255, 255, 255, 0.1);
-    padding-top: max(0.45rem, env(safe-area-inset-top));
-    padding-bottom: max(0.45rem, env(safe-area-inset-bottom));
-    padding-left: max(0.65rem, env(safe-area-inset-left));
-    padding-right: 0.65rem;
-    justify-content: flex-start;
-    gap: 0.35rem;
+    padding-right: 1rem;
   }
+}
 
+/* Narrow portrait phones (iPhone SE / Mini / standard iPhone portrait) */
+@media (max-width: 639px) {
   .title-brand-wrap {
-    margin-bottom: 0.15rem;
+    margin-bottom: 0.2rem;
   }
 
   .title-brand-svg {
-    width: 158px;
+    width: 172px;
   }
 
   .title-summary {
-    padding-bottom: 0.25rem;
-    margin-bottom: 0.25rem;
+    padding-bottom: 0.3rem;
+    margin-bottom: 0.35rem;
   }
 
   .title-start-btn {
-    min-height: 36px;
-    padding-top: 0.35rem;
-    padding-bottom: 0.35rem;
-    font-size: 0.9rem;
+    min-height: 40px;
+    padding-top: 0.45rem;
+    padding-bottom: 0.45rem;
+    font-size: 0.95rem;
   }
 
   .title-menu-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.25rem;
-    margin-top: 0.35rem;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
     border-top: 0;
     border-bottom: 0;
   }
@@ -244,10 +237,224 @@ input[type='range'].sim-slider::-moz-range-thumb {
     border-top-width: 0;
   }
 
+  .title-menu-grid > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
   .title-menu-btn {
-    min-height: 34px;
-    padding: 0.25rem 0.45rem;
+    min-height: 40px;
+    padding: 0.35rem 0.55rem;
     border-radius: 0.5rem;
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+  }
+
+  .title-item-desc,
+  .title-item-chevron {
+    display: none;
+  }
+
+  .title-item-label {
+    font-size: 0.74rem;
+    line-height: 1.15;
+  }
+
+  .title-quick-wrap {
+    margin-top: 0.55rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+
+  .title-quick-wrap > * + * {
+    margin-top: 0;
+  }
+
+  .title-quick-btn {
+    min-height: 30px;
+  }
+}
+
+/* Tablets & medium-height screens (iPad Mini 5 1024x768, Safari toolbar ~650px usable height) */
+@media (max-height: 820px) and (min-width: 640px) {
+  .title-rail {
+    width: min(372px, 46vw);
+    padding-top: max(0.6rem, env(safe-area-inset-top));
+    padding-bottom: max(0.6rem, env(safe-area-inset-bottom));
+    padding-left: max(0.85rem, env(safe-area-inset-left));
+    padding-right: 0.85rem;
+    gap: 0.35rem;
+  }
+
+  .title-brand-wrap {
+    margin-bottom: 0.2rem;
+  }
+
+  .title-brand-svg {
+    width: 178px;
+  }
+
+  .title-summary {
+    padding-bottom: 0.3rem;
+    margin-bottom: 0.3rem;
+  }
+
+  .title-start-btn {
+    min-height: 40px;
+    padding-top: 0.4rem;
+    padding-bottom: 0.4rem;
+    font-size: 0.95rem;
+  }
+
+  .title-menu-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.35rem;
+    margin-top: 0.45rem;
+    border-top: 0;
+    border-bottom: 0;
+  }
+
+  .title-menu-grid > * + * {
+    border-top-width: 0;
+  }
+
+  .title-menu-grid > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .title-menu-btn {
+    min-height: 40px;
+    padding: 0.35rem 0.55rem;
+    border-radius: 0.5rem;
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+  }
+
+  .title-item-desc,
+  .title-item-chevron {
+    display: none;
+  }
+
+  .title-item-label {
+    font-size: 0.75rem;
+    line-height: 1.15;
+  }
+
+  .title-quick-wrap {
+    padding-top: 0.4rem;
+    margin-top: auto;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .title-quick-wrap > * + * {
+    margin-top: 0;
+  }
+
+  .title-quick-label {
+    font-size: 0.65rem;
+    margin-bottom: 0.15rem;
+  }
+
+  .title-quick-btn {
+    min-height: 28px;
+    padding: 0.2rem 0.3rem;
+    font-size: 0.68rem;
+  }
+
+  .title-quick-weather {
+    flex-direction: row;
+    gap: 0.25rem;
+  }
+
+  .title-quick-weather span {
+    display: none;
+  }
+
+  .title-kbd-hints {
+    display: none;
+  }
+}
+
+/* Short landscape phones (iPhone Mini / SE / standard iPhone landscape ~360-430px height) */
+@media (max-height: 560px) and (min-width: 520px) {
+  .title-overlay-root {
+    flex-direction: row;
+  }
+
+  .title-rail {
+    width: min(326px, 50vw);
+    border-bottom: 0;
+    border-right: 1px solid rgba(255, 255, 255, 0.1);
+    padding-top: max(0.35rem, env(safe-area-inset-top));
+    padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+    padding-left: max(0.6rem, env(safe-area-inset-left));
+    padding-right: 0.6rem;
+    justify-content: flex-start;
+    gap: 0.25rem;
+  }
+
+  .title-brand-wrap {
+    margin-bottom: 0.1rem;
+  }
+
+  .title-brand-svg {
+    width: 142px;
+  }
+
+  .title-summary {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding-bottom: 0.2rem;
+    margin-bottom: 0.2rem;
+  }
+
+  .title-summary > div:first-child {
+    font-size: 0.72rem;
+  }
+
+  .title-summary > div:last-child {
+    margin-top: 0;
+    font-size: 0.64rem;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+
+  .title-start-btn {
+    min-height: 32px;
+    padding-top: 0.25rem;
+    padding-bottom: 0.25rem;
+    font-size: 0.85rem;
+  }
+
+  .title-menu-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.22rem;
+    margin-top: 0.28rem;
+    border-top: 0;
+    border-bottom: 0;
+  }
+
+  .title-menu-grid > * + * {
+    border-top-width: 0;
+  }
+
+  .title-menu-grid > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .title-menu-btn {
+    min-height: 29px;
+    padding: 0.2rem 0.4rem;
+    border-radius: 0.45rem;
     background-color: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.08);
   }
@@ -258,7 +465,7 @@ input[type='range'].sim-slider::-moz-range-thumb {
   }
 
   .title-item-label {
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     line-height: 1.1;
     white-space: nowrap;
     overflow: hidden;
@@ -266,11 +473,12 @@ input[type='range'].sim-slider::-moz-range-thumb {
   }
 
   .title-quick-wrap {
-    padding-top: 0.2rem;
-    margin-top: 0.2rem;
+    padding-top: 0.15rem;
+    margin-top: 0.15rem;
+    border-top: 0;
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: 0.18rem;
   }
 
   .title-quick-wrap > * + * {
@@ -278,8 +486,7 @@ input[type='range'].sim-slider::-moz-range-thumb {
   }
 
   .title-quick-label {
-    font-size: 0.6rem;
-    margin-bottom: 0.1rem;
+    display: none;
   }
 
   .title-quick-btn {
@@ -305,4 +512,3 @@ input[type='range'].sim-slider::-moz-range-thumb {
     display: none;
   }
 }
-

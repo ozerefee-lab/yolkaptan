@@ -225,11 +225,166 @@ export function randomDriverAppearance(): DriverAppearance {
 
 export interface BuiltDriverRig {
   root: THREE.Group;
+  torsoGroup?: THREE.Group;
+  headGroup?: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
+  leftShin?: THREE.Group;
+  rightShin?: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
+  leftForearm?: THREE.Group;
+  rightForearm?: THREE.Group;
   dispose: () => void;
+}
+
+/**
+ * Smooth hierarchical skeletal animation for player and remote driver rigs:
+ * idle breathing, subtle head look sway, torso counter-twist, hip-knee stride bend,
+ * shoulder-elbow swing, sprint forward lean, and seated cab driving posture.
+ */
+export function animateDriverRig(
+  rig: BuiltDriverRig,
+  opts: {
+    phase: number;
+    speedRatio: number;
+    sprinting?: boolean;
+    sitting?: boolean;
+    boardingProgress?: number; // 0 = ground outside door, 1 = seated inside cab
+    boardingDir?: 'enter' | 'exit';
+    idleTime: number;
+  }
+): void {
+  const {
+    phase,
+    speedRatio,
+    sprinting = false,
+    sitting = false,
+    boardingProgress,
+    boardingDir = 'enter',
+    idleTime,
+  } = opts;
+
+  if (boardingProgress !== undefined) {
+    const rawU = Math.min(1, Math.max(0, boardingProgress));
+    const u = boardingDir === 'exit' ? 1 - rawU : rawU;
+    const smoothstep = (a: number, b: number, x: number) => {
+      const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+
+    // Phase 1 (0..0.38): Reach hand for cab handle/grab bar & raise left foot onto step 1
+    // Phase 2 (0.38..0.75): Pull torso up via A-pillar grab rail & climb right foot onto step 2
+    // Phase 3 (0.75..1.0): Swing cleanly into seated steering-wheel driving posture
+    const reachT = smoothstep(0.0, 0.34, u);
+    const climbT = smoothstep(0.28, 0.72, u);
+    const seatT = smoothstep(0.68, 1.0, u);
+
+    // Legs climb steps sequentially then fold smoothly into cab floor seat
+    const leftClimbHip = -1.18 * smoothstep(0.08, 0.42, u) * (1 - seatT) + (-Math.PI * 0.45) * seatT;
+    const leftClimbKnee = 1.24 * smoothstep(0.08, 0.42, u) * (1 - seatT) + (Math.PI * 0.42) * seatT;
+    const rightClimbHip = -1.24 * smoothstep(0.36, 0.72, u) * (1 - seatT) + (-Math.PI * 0.45) * seatT;
+    const rightClimbKnee = 1.3 * smoothstep(0.36, 0.72, u) * (1 - seatT) + (Math.PI * 0.42) * seatT;
+
+    rig.leftLeg.rotation.x = leftClimbHip;
+    rig.rightLeg.rotation.x = rightClimbHip;
+    if (rig.leftShin) rig.leftShin.rotation.x = leftClimbKnee;
+    if (rig.rightShin) rig.rightShin.rotation.x = rightClimbKnee;
+
+    // Right hand reaches to pull door open, Left arm pulls up along cab grab-bar, then both settle to wheel
+    const rArmReach = -1.32 * reachT * (1 - seatT) + -0.45 * seatT;
+    const rForeReach = -0.78 * reachT * (1 - seatT) + -0.35 * seatT;
+    const lArmPull = -1.52 * climbT * (1 - seatT) + -0.45 * seatT;
+    const lForePull = -0.82 * climbT * (1 - seatT) + -0.35 * seatT;
+
+    rig.rightArm.rotation.set(rArmReach, 0, 0.14 * reachT * (1 - seatT));
+    rig.leftArm.rotation.set(lArmPull, 0, -0.18 * climbT * (1 - seatT));
+    if (rig.rightForearm) rig.rightForearm.rotation.x = rForeReach;
+    if (rig.leftForearm) rig.leftForearm.rotation.x = lForePull;
+
+    if (rig.torsoGroup) {
+      const leanFwd = 0.24 * climbT * (1 - seatT) + 0.04 * seatT;
+      const twist = (boardingDir === 'enter' ? -0.18 : 0.18) * reachT * (1 - seatT);
+      rig.torsoGroup.rotation.set(leanFwd, twist, 0);
+      rig.torsoGroup.position.y = 0.83;
+      rig.torsoGroup.scale.set(1, 1, 1);
+    }
+    if (rig.headGroup) {
+      rig.headGroup.rotation.set(-0.14 * climbT * (1 - seatT), (boardingDir === 'enter' ? -0.15 : 0.15) * (1 - seatT), 0);
+    }
+    return;
+  }
+
+  if (sitting) {
+    rig.leftLeg.rotation.x = -Math.PI * 0.45;
+    rig.rightLeg.rotation.x = -Math.PI * 0.45;
+    if (rig.leftShin) rig.leftShin.rotation.x = Math.PI * 0.42;
+    if (rig.rightShin) rig.rightShin.rotation.x = Math.PI * 0.42;
+    rig.leftArm.rotation.x = -0.45;
+    rig.rightArm.rotation.x = -0.45;
+    if (rig.leftForearm) rig.leftForearm.rotation.x = -0.35;
+    if (rig.rightForearm) rig.rightForearm.rotation.x = -0.35;
+    if (rig.torsoGroup) {
+      rig.torsoGroup.rotation.set(0.04, 0, 0);
+      rig.torsoGroup.position.y = 0.83 + Math.sin(idleTime * 2.2) * 0.008;
+    }
+    if (rig.headGroup) {
+      rig.headGroup.rotation.set(0, Math.sin(idleTime * 0.65) * 0.09, 0);
+    }
+    return;
+  }
+
+  const moveBlend = Math.min(1, Math.max(0, speedRatio));
+  const amp = sprinting ? 0.78 : 0.52;
+  const s = Math.sin(phase);
+  const c = Math.cos(phase);
+
+  // Hips / thighs
+  rig.leftLeg.rotation.x = s * amp * moveBlend;
+  rig.rightLeg.rotation.x = -s * amp * moveBlend;
+
+  // Knees / shins flex naturally backward on trailing & lift phases
+  if (rig.leftShin) {
+    const lKnee = Math.max(0, -c) * (sprinting ? 0.95 : 0.58) * moveBlend;
+    rig.leftShin.rotation.x = lKnee;
+  }
+  if (rig.rightShin) {
+    const rKnee = Math.max(0, c) * (sprinting ? 0.95 : 0.58) * moveBlend;
+    rig.rightShin.rotation.x = rKnee;
+  }
+
+  // Shoulders / upper arms counter-swing against legs with subtle idle droop
+  const idleSway = Math.sin(idleTime * 1.8) * 0.03 * (1 - moveBlend);
+  rig.leftArm.rotation.x = -s * amp * 0.85 * moveBlend + idleSway;
+  rig.rightArm.rotation.x = s * amp * 0.85 * moveBlend - idleSway;
+  rig.leftArm.rotation.z = -0.05 - moveBlend * 0.04;
+  rig.rightArm.rotation.z = 0.05 + moveBlend * 0.04;
+
+  // Elbows / forearms bend forward during walk & sharper during sprint
+  if (rig.leftForearm) {
+    const lElbow = -(0.12 + (sprinting ? 0.72 : 0.28) * moveBlend + Math.max(0, -s) * 0.26 * moveBlend);
+    rig.leftForearm.rotation.x = lElbow;
+  }
+  if (rig.rightForearm) {
+    const rElbow = -(0.12 + (sprinting ? 0.72 : 0.28) * moveBlend + Math.max(0, s) * 0.26 * moveBlend);
+    rig.rightForearm.rotation.x = rElbow;
+  }
+
+  // Torso breathing, counter-twist & sprint lean
+  if (rig.torsoGroup) {
+    const breath = Math.sin(idleTime * 2.1) * 0.012;
+    rig.torsoGroup.position.y = 0.83 + breath;
+    rig.torsoGroup.rotation.x = (sprinting ? 0.14 : 0.045) * moveBlend;
+    rig.torsoGroup.rotation.y = s * (sprinting ? 0.14 : 0.08) * moveBlend;
+    rig.torsoGroup.rotation.z = c * 0.025 * moveBlend;
+    rig.torsoGroup.scale.set(1 + breath * 0.6, 1, 1 + breath * 0.8);
+  }
+
+  // Head subtle stabilization & idle look-around
+  if (rig.headGroup) {
+    rig.headGroup.rotation.y = -s * 0.06 * moveBlend + Math.sin(idleTime * 0.72) * 0.11 * (1 - moveBlend * 0.7);
+    rig.headGroup.rotation.x = Math.sin(idleTime * 1.1) * 0.03 * (1 - moveBlend) - (sprinting ? 0.06 : 0.02) * moveBlend;
+  }
 }
 
 export function buildDriverCharacterMesh(appearance: DriverAppearance): BuiltDriverRig {
@@ -248,7 +403,7 @@ export function buildDriverCharacterMesh(appearance: DriverAppearance): BuiltDri
 
   const skinMat = trackMat(new THREE.MeshStandardMaterial({ color: appearance.skinColor, roughness: 0.65 }));
   const shirtMat = trackMat(new THREE.MeshStandardMaterial({ color: appearance.shirtColor, roughness: 0.82 }));
-  const accentMat = trackMat(new THREE.MeshStandardMaterial({ color: appearance.accentColor, roughness: 0.5 }));
+  const accentMat = trackMat(new THREE.MeshStandardMaterial({ color: appearance.accentColor, roughness: 0.48, metalness: 0.15 }));
   const pantsMat = trackMat(new THREE.MeshStandardMaterial({ color: appearance.pantsColor, roughness: 0.88 }));
   const shoeMat = trackMat(new THREE.MeshStandardMaterial({ color: appearance.shoeColor, roughness: 0.72 }));
   const hairMat = trackMat(new THREE.MeshStandardMaterial({ color: appearance.hairColor, roughness: 0.9 }));
@@ -279,200 +434,239 @@ export function buildDriverCharacterMesh(appearance: DriverAppearance): BuiltDri
     })
   );
 
-  // Legs pivoted at hip height (y = 0.82)
-  const legGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.72, 0.2));
+  // Hierarchical legs: Hip (y = 0.82) -> Thigh (0.37m) -> Knee (y = -0.37) -> Shin (0.35m) -> Shoe & Sole
+  const thighGeo = trackGeo(new THREE.BoxGeometry(0.185, 0.38, 0.2));
+  const shinGeo = trackGeo(new THREE.BoxGeometry(0.165, 0.36, 0.18));
   const shoeGeo = trackGeo(new THREE.BoxGeometry(0.2, 0.13, 0.31));
   const soleGeo = trackGeo(new THREE.BoxGeometry(0.21, 0.04, 0.32));
   const soleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.75 }));
   const makeLeg = (ox: number) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(ox, 0.82, 0);
-    const leg = new THREE.Mesh(legGeo, pantsMat);
-    leg.position.y = -0.36;
-    pivot.add(leg);
-    const shoe = new THREE.Mesh(shoeGeo, shoeMat);
-    shoe.position.set(0, -0.75, 0.05);
-    pivot.add(shoe);
-    const sole = new THREE.Mesh(soleGeo, soleMat);
-    sole.position.set(0, -0.80, 0.05);
-    pivot.add(sole);
-    root.add(pivot);
-    return pivot;
-  };
-  const leftLeg = makeLeg(-0.12);
-  const rightLeg = makeLeg(0.12);
+    const hip = new THREE.Group();
+    hip.position.set(ox, 0.82, 0);
+    const thigh = new THREE.Mesh(thighGeo, pantsMat);
+    thigh.position.y = -0.19;
+    hip.add(thigh);
 
-  // Torso & belt
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.37, 0);
+    const shin = new THREE.Mesh(shinGeo, pantsMat);
+    shin.position.y = -0.175;
+    knee.add(shin);
+    const shoe = new THREE.Mesh(shoeGeo, shoeMat);
+    shoe.position.set(0, -0.38, 0.05);
+    knee.add(shoe);
+    const sole = new THREE.Mesh(soleGeo, soleMat);
+    sole.position.set(0, -0.43, 0.05);
+    knee.add(sole);
+
+    hip.add(knee);
+    root.add(hip);
+    return { hip, knee };
+  };
+  const leftLegBuilt = makeLeg(-0.12);
+  const rightLegBuilt = makeLeg(0.12);
+  const leftLeg = leftLegBuilt.hip;
+  const rightLeg = rightLegBuilt.hip;
+  const leftShin = leftLegBuilt.knee;
+  const rightShin = rightLegBuilt.knee;
+
+  // Hierarchical torso group pivoted at waist/pelvis (y = 0.83)
+  const torsoGroup = new THREE.Group();
+  torsoGroup.position.set(0, 0.83, 0);
+  root.add(torsoGroup);
+
   const belt = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.47, 0.07, 0.27)), trackMat(new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.6 })));
-  belt.position.y = 0.83;
-  root.add(belt);
+  torsoGroup.add(belt);
   const buckle = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.1, 0.06, 0.04)), accentMat);
-  buckle.position.set(0, 0.83, 0.13);
-  root.add(buckle);
+  buckle.position.set(0, 0, 0.13);
+  torsoGroup.add(buckle);
 
   const torsoMat = appearance.outfitStyle === 'vest' ? vestMat : shirtMat;
   const torso = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.46, 0.58, 0.26)), torsoMat);
-  torso.position.y = 1.13;
-  root.add(torso);
+  torso.position.y = 0.30;
+  torsoGroup.add(torso);
 
   if (appearance.outfitStyle === 'vest') {
     const stripeLow = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 0.065, 0.28)), reflectiveMat);
-    stripeLow.position.y = 1.02;
-    root.add(stripeLow);
+    stripeLow.position.y = 0.19;
+    torsoGroup.add(stripeLow);
     const stripeHigh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 0.05, 0.28)), reflectiveMat);
-    stripeHigh.position.y = 1.24;
-    root.add(stripeHigh);
+    stripeHigh.position.y = 0.41;
+    torsoGroup.add(stripeHigh);
   } else if (appearance.outfitStyle === 'jacket') {
-    // Open zipper & crisp accent collar
     const collar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.48, 0.08, 0.28)), accentMat);
-    collar.position.y = 1.40;
-    root.add(collar);
+    collar.position.y = 0.57;
+    torsoGroup.add(collar);
     const zip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.52, 0.03)), reflectiveMat);
-    zip.position.set(0, 1.13, 0.125);
-    root.add(zip);
+    zip.position.set(0, 0.30, 0.125);
+    torsoGroup.add(zip);
     const chestPatch = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.1, 0.06, 0.025)), accentMat);
-    chestPatch.position.set(-0.12, 1.24, 0.128);
-    root.add(chestPatch);
+    chestPatch.position.set(-0.12, 0.41, 0.128);
+    torsoGroup.add(chestPatch);
   } else if (appearance.outfitStyle === 'hoodie') {
-    // Hood resting behind neck + front pocket & drawstrings
     const hood = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.36, 0.18, 0.16)), shirtMat);
-    hood.position.set(0, 1.44, -0.1);
-    root.add(hood);
+    hood.position.set(0, 0.61, -0.1);
+    torsoGroup.add(hood);
     const pocket = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.30, 0.16, 0.04)), accentMat);
-    pocket.position.set(0, 0.99, 0.125);
-    root.add(pocket);
+    pocket.position.set(0, 0.16, 0.125);
+    torsoGroup.add(pocket);
     const cordGeo = trackGeo(new THREE.BoxGeometry(0.025, 0.2, 0.025));
     for (const cx of [-0.055, 0.055]) {
       const cord = new THREE.Mesh(cordGeo, accentMat);
-      cord.position.set(cx, 1.29, 0.135);
-      root.add(cord);
+      cord.position.set(cx, 0.46, 0.135);
+      torsoGroup.add(cord);
     }
   } else {
-    // Casual t-shirt neck trim
     const trim = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.055, 0.27)), accentMat);
-    trim.position.y = 1.405;
-    root.add(trim);
+    trim.position.y = 0.575;
+    torsoGroup.add(trim);
   }
 
-  // Arms pivoted at shoulder height (y = 1.36)
+  // Hierarchical arms: Shoulder (local y = 0.53 on torsoGroup) -> Upper arm -> Elbow (y = -0.28) -> Forearm
   const isLongSleeve = appearance.outfitStyle === 'jacket' || appearance.outfitStyle === 'hoodie';
-  const sleeveGeo = trackGeo(new THREE.BoxGeometry(0.145, isLongSleeve ? 0.50 : 0.28, 0.145));
-  const forearmGeo = trackGeo(new THREE.BoxGeometry(0.125, isLongSleeve ? 0.16 : 0.34, 0.125));
-  const cuffGeo = trackGeo(new THREE.BoxGeometry(0.15, 0.055, 0.15));
+  const upperArmGeo = trackGeo(new THREE.BoxGeometry(0.145, 0.28, 0.145));
+  const forearmGeo = trackGeo(new THREE.BoxGeometry(0.13, 0.24, 0.13));
+  const handGeo = trackGeo(new THREE.BoxGeometry(0.115, 0.11, 0.115));
+  const cuffGeo = trackGeo(new THREE.BoxGeometry(0.148, 0.05, 0.148));
   const makeArm = (ox: number) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(ox, 1.36, 0);
-    const sleeve = new THREE.Mesh(sleeveGeo, shirtMat);
-    sleeve.position.y = isLongSleeve ? -0.24 : -0.13;
-    pivot.add(sleeve);
-    const forearm = new THREE.Mesh(forearmGeo, skinMat);
-    forearm.position.y = isLongSleeve ? -0.54 : -0.43;
-    pivot.add(forearm);
+    const shoulder = new THREE.Group();
+    shoulder.position.set(ox, 0.53, 0);
+    const upper = new THREE.Mesh(upperArmGeo, shirtMat);
+    upper.position.y = -0.13;
+    shoulder.add(upper);
+
+    const elbow = new THREE.Group();
+    elbow.position.set(0, -0.27, 0);
+    const lower = new THREE.Mesh(forearmGeo, isLongSleeve ? shirtMat : skinMat);
+    lower.position.y = -0.115;
+    elbow.add(lower);
     if (isLongSleeve) {
       const cuff = new THREE.Mesh(cuffGeo, accentMat);
-      cuff.position.y = -0.48;
-      pivot.add(cuff);
+      cuff.position.y = -0.22;
+      elbow.add(cuff);
     }
-    root.add(pivot);
-    return pivot;
-  };
-  const leftArm = makeArm(-0.31);
-  const rightArm = makeArm(0.31);
+    const hand = new THREE.Mesh(handGeo, skinMat);
+    hand.position.y = -0.29;
+    elbow.add(hand);
 
-  // Head
+    shoulder.add(elbow);
+    torsoGroup.add(shoulder);
+    return { shoulder, elbow };
+  };
+  const leftArmBuilt = makeArm(-0.31);
+  const rightArmBuilt = makeArm(0.31);
+  const leftArm = leftArmBuilt.shoulder;
+  const rightArm = rightArmBuilt.shoulder;
+  const leftForearm = leftArmBuilt.elbow;
+  const rightForearm = rightArmBuilt.elbow;
+
+  // Hierarchical head group pivoted at neck (local y = 0.62 on torsoGroup -> world y = 1.45)
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.62, 0);
+  torsoGroup.add(headGroup);
+
+  const neck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.13, 0.08, 0.13)), skinMat);
+  neck.position.y = 0.02;
+  headGroup.add(neck);
+
   const head = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.29, 0.31, 0.29)), skinMat);
-  head.position.y = 1.6;
-  root.add(head);
+  head.position.y = 0.15;
+  headGroup.add(head);
 
   // Eyes (or Sunglasses)
   if (appearance.sunglasses) {
     const lensGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.07, 0.035));
     const bridge = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.05, 0.025, 0.035)), accentMat);
-    bridge.position.set(0, 1.63, 0.152);
-    root.add(bridge);
+    bridge.position.set(0, 0.18, 0.152);
+    headGroup.add(bridge);
     for (const ex of [-0.072, 0.072]) {
       const lens = new THREE.Mesh(lensGeo, glassMat);
-      lens.position.set(ex, 1.625, 0.152);
-      root.add(lens);
+      lens.position.set(ex, 0.175, 0.152);
+      headGroup.add(lens);
     }
     const templeGeo = trackGeo(new THREE.BoxGeometry(0.025, 0.028, 0.16));
     for (const tx of [-0.148, 0.148]) {
       const temple = new THREE.Mesh(templeGeo, glassMat);
-      temple.position.set(tx, 1.63, 0.08);
-      root.add(temple);
+      temple.position.set(tx, 0.18, 0.08);
+      headGroup.add(temple);
     }
   } else {
     const eyeGeo = trackGeo(new THREE.BoxGeometry(0.042, 0.042, 0.025));
     for (const ex of [-0.065, 0.065]) {
       const eye = new THREE.Mesh(eyeGeo, eyeMat);
-      eye.position.set(ex, 1.625, 0.148);
-      root.add(eye);
+      eye.position.set(ex, 0.175, 0.148);
+      headGroup.add(eye);
     }
     const browGeo = trackGeo(new THREE.BoxGeometry(0.065, 0.022, 0.026));
     for (const ex of [-0.065, 0.065]) {
       const brow = new THREE.Mesh(browGeo, hairMat);
-      brow.position.set(ex, 1.665, 0.148);
-      root.add(brow);
+      brow.position.set(ex, 0.215, 0.148);
+      headGroup.add(brow);
     }
   }
 
   // Facial hair
   if (appearance.facialHair === 'mustache') {
     const stache = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.14, 0.038, 0.03)), hairMat);
-    stache.position.set(0, 1.545, 0.148);
-    root.add(stache);
+    stache.position.set(0, 0.095, 0.148);
+    headGroup.add(stache);
   } else if (appearance.facialHair === 'beard') {
     const jawBeard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.11, 0.11)), hairMat);
-    jawBeard.position.set(0, 1.5, 0.105);
-    root.add(jawBeard);
+    jawBeard.position.set(0, 0.05, 0.105);
+    headGroup.add(jawBeard);
     const stache = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.15, 0.04, 0.03)), hairMat);
-    stache.position.set(0, 1.548, 0.15);
-    root.add(stache);
+    stache.position.set(0, 0.098, 0.15);
+    headGroup.add(stache);
   }
 
   // Headwear / Hair
   if (appearance.headStyle === 'cap') {
     const capCrown = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.31, 0.12, 0.31)), headWearMat);
-    capCrown.position.y = 1.76;
-    root.add(capCrown);
+    capCrown.position.y = 0.31;
+    headGroup.add(capCrown);
     const brim = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.29, 0.04, 0.15)), headWearMat);
-    brim.position.set(0, 1.715, 0.18);
-    root.add(brim);
+    brim.position.set(0, 0.265, 0.18);
+    headGroup.add(brim);
     const badge = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.055, 0.02)), accentMat);
-    badge.position.set(0, 1.765, 0.158);
-    root.add(badge);
-    // Subtle hair peek at back/sides
+    badge.position.set(0, 0.315, 0.158);
+    headGroup.add(badge);
     const hairBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.295, 0.08, 0.1)), hairMat);
-    hairBack.position.set(0, 1.66, -0.105);
-    root.add(hairBack);
+    hairBack.position.set(0, 0.21, -0.105);
+    headGroup.add(hairBack);
   } else if (appearance.headStyle === 'beanie') {
     const dome = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.315, 0.15, 0.315)), headWearMat);
-    dome.position.y = 1.78;
-    root.add(dome);
+    dome.position.y = 0.33;
+    headGroup.add(dome);
     const fold = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.33, 0.075, 0.33)), headWearMat);
-    fold.position.y = 1.72;
-    root.add(fold);
+    fold.position.y = 0.27;
+    headGroup.add(fold);
     const pom = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.055, 8, 6)), accentMat);
-    pom.position.y = 1.88;
-    root.add(pom);
+    pom.position.y = 0.43;
+    headGroup.add(pom);
   } else {
     const topHair = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.31, 0.11, 0.31)), hairMat);
-    topHair.position.y = 1.765;
-    root.add(topHair);
+    topHair.position.y = 0.315;
+    headGroup.add(topHair);
     const fringe = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.3, 0.06, 0.06)), hairMat);
-    fringe.position.set(0, 1.71, 0.135);
-    root.add(fringe);
+    fringe.position.set(0, 0.26, 0.135);
+    headGroup.add(fringe);
     const backHair = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.3, 0.14, 0.09)), hairMat);
-    backHair.position.set(0, 1.66, -0.115);
-    root.add(backHair);
+    backHair.position.set(0, 0.21, -0.115);
+    headGroup.add(backHair);
   }
 
   return {
     root,
+    torsoGroup,
+    headGroup,
     leftLeg,
     rightLeg,
+    leftShin,
+    rightShin,
     leftArm,
     rightArm,
+    leftForearm,
+    rightForearm,
     dispose: () => {
       geos.forEach((g) => g.dispose());
       mats.forEach((m) => m.dispose());
