@@ -21,7 +21,9 @@ export interface AtmosphericSkyUniforms {
  * with layered sunlit volumetric cumulus/cirrus clouds, vivid solar halo & twinkling stars.
  * Zero texture fetches, single draw call, fast across desktop, Android & iOS.
  */
-export function createAtmosphericSkyMaterial(): THREE.ShaderMaterial {
+export function createAtmosphericSkyMaterial(opts?: { mobile?: boolean }): THREE.ShaderMaterial {
+  const isMob = Boolean(opts?.mobile);
+  const fbmOctaves = isMob ? 2 : 4;
   const uniforms: AtmosphericSkyUniforms = {
     uSunDir: { value: new THREE.Vector3(0.76, 0.28, 0.58).normalize() },
     uZenithColor: { value: new THREE.Color(0x0a3b8c) },
@@ -83,8 +85,8 @@ export function createAtmosphericSkyMaterial(): THREE.ShaderMaterial {
 
       float skyFbm(vec2 p) {
         float v = 0.0;
-        float a = 0.52;
-        for (int i = 0; i < 4; i++) {
+        float a = ${isMob ? '0.62' : '0.52'};
+        for (int i = 0; i < ${fbmOctaves}; i++) {
           v += a * skyNoise(p);
           p *= 2.07;
           a *= 0.48;

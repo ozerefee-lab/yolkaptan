@@ -1109,10 +1109,13 @@ export interface TerrainShaderHandle {
  * (domain-warped FBM + elevation-based Anatolian steppe/pine/rock blending),
  * analytical crevice/slope AO, and subtle Aerial Perspective altitude/distance haze.
  */
-export function applyTerrainProceduralNoiseShader(mat: THREE.MeshStandardMaterial): TerrainShaderHandle {
+export function applyTerrainProceduralNoiseShader(
+  mat: THREE.MeshStandardMaterial,
+  isMobile = false
+): TerrainShaderHandle {
   const fogColorUniform: THREE.IUniform<THREE.Color> = { value: new THREE.Color(0x9bc4e8) };
   const fogStrengthUniform: THREE.IUniform<number> = { value: 0.42 };
-  mat.customProgramCacheKey = () => 'yk-terrain-grass-pbr-grade-v4';
+  mat.customProgramCacheKey = () => `yk-terrain-grass-pbr-grade-${isMobile ? 'mob-v5' : 'v4'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uAerialColor = fogColorUniform;
     shader.uniforms.uAerialStrength = fogStrengthUniform;
@@ -1142,7 +1145,22 @@ ${GLSL_NOISE_LIB}`
       )
       .replace(
         '#include <color_fragment>',
-        `#include <color_fragment>
+        isMobile
+          ? `#include <color_fragment>
+{
+  vec2 wp = vNoiseWPos.xz;
+  float macro = pnNoise(wp * 0.0052) * 0.72 + pnNoise(wp * 0.032) * 0.28;
+  vec3 emeraldMeadow = vec3(0.46, 0.96, 0.38);
+  vec3 warmMeadow = vec3(0.76, 0.94, 0.44);
+  vec3 highlandRock = vec3(0.72, 0.75, 0.80);
+  vec3 biomeTint = mix(emeraldMeadow, warmMeadow, smoothstep(0.32, 0.78, macro));
+  float rockMask = smoothstep(24.0, 84.0, vNoiseWPos.y + (macro - 0.5) * 26.0);
+  biomeTint = mix(biomeTint, highlandRock, rockMask * 0.85);
+  float valleyAo = mix(0.76, 1.0, smoothstep(-1.0, 20.0, vNoiseWPos.y));
+  float slopeAo = mix(0.65, 1.0, smoothstep(0.32, 0.94, vSlopeAo));
+  diffuseColor.rgb *= biomeTint * mix(0.86, 1.14, macro) * (valleyAo * slopeAo);
+}`
+          : `#include <color_fragment>
 {
   vec2 wp = vNoiseWPos.xz;
   float warp = pnNoise(wp * 0.0024);
@@ -1171,7 +1189,13 @@ ${GLSL_NOISE_LIB}`
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
+        isMobile
+          ? `#include <roughnessmap_fragment>
+{
+  float rockSlope = smoothstep(24.0, 84.0, vNoiseWPos.y);
+  roughnessFactor = mix(roughnessFactor * 0.78, 0.94, rockSlope);
+}`
+          : `#include <roughnessmap_fragment>
 {
   // Grass-only PBR micro-roughness: waxy grass tips catch subtle specular highlights while soil roots stay matte
   float bladePbr = pnNoise(vNoiseWPos.xz * 2.1);
@@ -1182,7 +1206,24 @@ ${GLSL_NOISE_LIB}`
       )
       .replace(
         '#include <opaque_fragment>',
-        `#include <opaque_fragment>
+        isMobile
+          ? `#include <opaque_fragment>
+{
+  float rockMaskG = smoothstep(26.0, 84.0, vNoiseWPos.y);
+  float grassOnly = (1.0 - rockMaskG) * smoothstep(0.55, 0.92, vSlopeAo);
+  if (grassOnly > 0.02) {
+    float gLuma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 grassGrade = mix(vec3(0.78, 1.05, 0.88), vec3(0.96, 1.08, 0.76), smoothstep(0.08, 0.52, gLuma));
+    vec3 gradedGrass = mix(vec3(gLuma), gl_FragColor.rgb * grassGrade, 1.24);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, gradedGrass, grassOnly * 0.85);
+  }
+  float distCam = length(vNoiseWPos - cameraPosition);
+  float heightFactor = exp(-max(0.0, vNoiseWPos.y - 4.0) * 0.028);
+  float aerialDist = 1.0 - exp(-max(0.0, distCam - 180.0) * 0.00072);
+  float ridgeHaze = clamp(aerialDist * mix(0.55, 1.05, heightFactor) * uAerialStrength, 0.0, 0.72);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, uAerialColor, ridgeHaze);
+}`
+          : `#include <opaque_fragment>
 {
   // Grass-only Color Grading: deepen emerald shadows, balance golden sunlight highlights & preserve lush foliage saturation
   float rockMaskG = smoothstep(26.0, 84.0, vNoiseWPos.y);
@@ -1221,9 +1262,12 @@ export interface AsphaltNoiseHandle {
  * Extends the PBR highway asphalt material with ultra-subtle world-space macro weathering
  * noise, gutter/tire-rut Ambient Occlusion, and dynamic rain puddle specular reflections.
  */
-export function applyAsphaltProceduralNoiseShader(mat: THREE.MeshStandardMaterial): AsphaltNoiseHandle {
+export function applyAsphaltProceduralNoiseShader(
+  mat: THREE.MeshStandardMaterial,
+  isMobile = false
+): AsphaltNoiseHandle {
   const wetnessUniform: THREE.IUniform<number> = { value: 0.0 };
-  mat.customProgramCacheKey = () => 'yk-asphalt-proc-noise-puddles-v3';
+  mat.customProgramCacheKey = () => `yk-asphalt-proc-noise-puddles-${isMobile ? 'mob-v4' : 'v3'}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWetness = wetnessUniform;
     shader.vertexShader = shader.vertexShader
@@ -1251,7 +1295,19 @@ ${GLSL_NOISE_LIB}`
       )
       .replace(
         '#include <color_fragment>',
-        `#include <color_fragment>
+        isMobile
+          ? `#include <color_fragment>
+{
+  vec2 rp = vRoadWPos.xz;
+  float patchN = pnNoise(rp * 0.022);
+  float wear = mix(0.82, 1.12, patchN);
+  float edgeDist = abs(vRoadUv.x - 0.5) * 2.0;
+  float shoulderAo = 1.0 - smoothstep(0.72, 1.0, edgeDist) * 0.34;
+  float rutAo = 1.0 - (exp(-pow((edgeDist - 0.42) * 7.5, 2.0)) * 0.16);
+  float wetDarken = mix(1.0, 0.62, uWetness * (0.55 + patchN * 0.45));
+  diffuseColor.rgb *= wear * shoulderAo * rutAo * wetDarken;
+}`
+          : `#include <color_fragment>
 {
   vec2 rp = vRoadWPos.xz;
   float patchN = pnFbm(rp * 0.018);
@@ -1269,7 +1325,16 @@ ${GLSL_NOISE_LIB}`
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
+        isMobile
+          ? `#include <roughnessmap_fragment>
+{
+  if (uWetness > 0.01) {
+    float pMask = smoothstep(0.38, 0.72, pnNoise(vRoadWPos.xz * 0.065 + vec2(3.1, 7.4))) * uWetness;
+    roughnessFactor = mix(roughnessFactor, 0.08, pMask * 0.9);
+    roughnessFactor = mix(roughnessFactor, 0.28, uWetness * 0.45);
+  }
+}`
+          : `#include <roughnessmap_fragment>
 {
   if (uWetness > 0.01) {
     float pMask = smoothstep(0.42, 0.72, pnFbm(vRoadWPos.xz * 0.065 + vec2(3.1, 7.4))) * uWetness;
@@ -1299,10 +1364,11 @@ export function applyWindSwayShader(
   amplitude = 0.28,
   keySuffix = 'foliage',
   sunDirUniform?: THREE.IUniform<THREE.Vector3>,
-  sunColorUniform?: THREE.IUniform<THREE.Color>
+  sunColorUniform?: THREE.IUniform<THREE.Color>,
+  isMobile = false
 ): void {
   const hasSss = Boolean(sunDirUniform && sunColorUniform);
-  mat.customProgramCacheKey = () => `yk-wind-sway-${keySuffix}-${hasSss ? 'sss-' : ''}v2`;
+  mat.customProgramCacheKey = () => `yk-wind-sway-${keySuffix}-${hasSss ? 'sss-' : ''}${isMobile ? 'm-' : ''}v2`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = sharedTime;
     shader.uniforms.uWindStrength = sharedStrength;
@@ -1356,7 +1422,8 @@ varying float vSssHeight;`
           `#include <opaque_fragment>
 {
   vec3 wView = normalize(vSssWPos - cameraPosition);
-  float backLit = pow(clamp(dot(wView, normalize(uSssSunDir)), 0.0, 1.0), 3.0);
+  float dS = clamp(dot(wView, normalize(uSssSunDir)), 0.0, 1.0);
+  float backLit = ${isMobile ? 'dS * dS' : 'dS * dS * dS'};
   float sunUp = smoothstep(-0.05, 0.25, uSssSunDir.y);
   gl_FragColor.rgb += diffuseColor.rgb * uSssColor * backLit * sunUp * (0.28 + 0.72 * vSssHeight) * 0.48;
 }`
@@ -1372,12 +1439,13 @@ varying float vSssHeight;`
  */
 export function applyInteriorMappingShader(
   mat: THREE.MeshStandardMaterial,
-  variant: 'apt' | 'tower' | 'warm'
+  variant: 'apt' | 'tower' | 'warm',
+  isMobile = false
 ): void {
   const cols = variant === 'tower' ? 8.0 : 4.0;
   const rows = variant === 'tower' ? 22.0 : 10.0;
   const keySuffix = variant;
-  mat.customProgramCacheKey = () => `yk-interior-mapping-${keySuffix}-v1`;
+  mat.customProgramCacheKey = () => `yk-interior-mapping-${keySuffix}-${isMobile ? 'mob-v2' : 'v1'}`;
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -1404,7 +1472,27 @@ varying vec3 vIntWNorm;`
       )
       .replace(
         '#include <opaque_fragment>',
-        `#include <opaque_fragment>
+        isMobile
+          ? `#include <opaque_fragment>
+{
+  float verticalWall = 1.0 - smoothstep(0.35, 0.75, abs(vIntWNorm.y));
+  if (verticalWall > 0.05) {
+    vec2 grid = vec2(${cols.toFixed(1)}, ${rows.toFixed(1)});
+    vec2 cellUv = fract(vIntUv * grid);
+    float marginX = ${variant === 'tower' ? '0.12' : '0.19'};
+    float marginY = ${variant === 'tower' ? '0.14' : '0.21'};
+    float inWin = step(marginX, cellUv.x) * step(cellUv.x, 1.0 - marginX) *
+                  step(marginY, cellUv.y) * step(cellUv.y, 1.0 - marginY);
+    if (inWin > 0.5) {
+      vec3 viewDirW = normalize(vIntWPos - cameraPosition);
+      float ndv = clamp(abs(dot(viewDirW, vIntWNorm)), 0.0, 1.0);
+      float glassFresnel = (1.0 - ndv) * (1.0 - ndv);
+      float depthShade = mix(0.76, 1.12, cellUv.y);
+      gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * depthShade + vec3(0.08, 0.11, 0.16) * glassFresnel, 0.54 * verticalWall);
+    }
+  }
+}`
+          : `#include <opaque_fragment>
 {
   // Apply crisp 3D recessed room parallax only on vertical facades
   float verticalWall = 1.0 - smoothstep(0.35, 0.75, abs(vIntWNorm.y));

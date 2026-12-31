@@ -44,11 +44,17 @@ export interface BosphorusMarineSystem {
  */
 export function applyWaterWaveShader(
   mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
-  sharedTime: THREE.IUniform<number>
+  sharedTime: THREE.IUniform<number>,
+  sunDirUniform?: THREE.IUniform<THREE.Vector3>,
+  sunColorUniform?: THREE.IUniform<THREE.Color>
 ): void {
-  mat.customProgramCacheKey = () => 'yk-bosphorus-water-waves-v1';
+  const sDir = sunDirUniform ?? { value: new THREE.Vector3(0.76, 0.28, 0.58).normalize() };
+  const sCol = sunColorUniform ?? { value: new THREE.Color(0xffe6ba) };
+  mat.customProgramCacheKey = () => 'yk-bosphorus-water-waves-sun-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWaterTime = sharedTime;
+    shader.uniforms.uWaterSunDir = sDir;
+    shader.uniforms.uWaterSunCol = sCol;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -57,6 +63,8 @@ export function applyWaterWaveShader(
 uniform float uWaterTime;
 varying float vWaveCrest;
 varying vec2 vWaveWPos;
+varying vec3 vWaveWorldPos;
+varying vec3 vWaveNorm;
 
 vec3 evalWaveHeightAndSlope(vec2 xz, float t) {
   // 4 overlapping swells at varied frequencies & bearings (returned as vec3(height, dH/dx, dH/dz))
@@ -91,6 +99,7 @@ vec3 evalWaveHeightAndSlope(vec2 xz, float t) {
   vec3 wP0 = (modelMatrix * vec4(position, 1.0)).xyz;
   vec3 wEval = evalWaveHeightAndSlope(wP0.xz, uWaterTime);
   vec3 wNorm = normalize(vec3(-wEval.y * 1.55, 1.0, -wEval.z * 1.55));
+  vWaveNorm = wNorm;
   objectNormal = normalize(wNorm * mat3(modelMatrix));
 }`
       )
@@ -103,6 +112,7 @@ vec3 evalWaveHeightAndSlope(vec2 xz, float t) {
   transformed.y += wEval.x;
   vWaveCrest = clamp((wEval.x + 0.24) / 0.48, 0.0, 1.0);
   vWaveWPos = wP.xz;
+  vWaveWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
 }`
       );
 
@@ -111,8 +121,12 @@ vec3 evalWaveHeightAndSlope(vec2 xz, float t) {
         '#include <common>',
         `#include <common>
 uniform float uWaterTime;
+uniform vec3 uWaterSunDir;
+uniform vec3 uWaterSunCol;
 varying float vWaveCrest;
-varying vec2 vWaveWPos;`
+varying vec2 vWaveWPos;
+varying vec3 vWaveWorldPos;
+varying vec3 vWaveNorm;`
       )
       .replace(
         '#include <color_fragment>',
@@ -136,6 +150,17 @@ varying vec2 vWaveWPos;`
     sin((vWaveWPos.x + vWaveWPos.y) * 1.45 - uWaterTime * 2.9) * 0.5 + 0.5;
   float whitecap = smoothstep(0.68, 0.98, vWaveCrest * 0.78 + foamPat * 0.26 + foamFine * 0.16);
   gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.86, 0.94, 0.98), whitecap * 0.46);
+
+  // Shimmering sun reflection path & crisp wave-facet sparkles (works across Mobile & Desktop!)
+  vec3 Vw = normalize(cameraPosition - vWaveWorldPos);
+  vec3 Lw = normalize(uWaterSunDir);
+  vec3 Nw = normalize(vWaveNorm + vec3((foamPat - 0.5) * 0.24, 0.0, (foamFine - 0.5) * 0.24));
+  vec3 Hw = normalize(Lw + Vw);
+  float ndh = max(dot(Nw, Hw), 0.0);
+  float fres = pow(1.0 - max(dot(Nw, Vw), 0.0), 4.0);
+  float sunGlint = pow(ndh, 190.0) * 2.3 + pow(ndh, 24.0) * 0.34;
+  float sparkle = smoothstep(0.74, 0.98, ndh) * (0.45 + 0.55 * foamFine);
+  gl_FragColor.rgb += uWaterSunCol * (sunGlint + sparkle * 0.45) * (0.38 + 0.62 * fres);
 }`
       );
   };

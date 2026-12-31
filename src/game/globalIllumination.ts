@@ -107,11 +107,11 @@ function createGradientSphereTexture(
         }
       }
 
-      // Soft solar/lunar Mie scattering lobe for realistic metallic & clearcoat specular highlights
+      // Crisp solar/lunar Mie scattering lobe + sharp reflection core for metallic, clearcoat, chrome & glass highlights
       const sunDot = Math.max(0, dir.dot(normSun));
       if (sunGlowStrength > 0 && sunDot > 0.01) {
-        const halo = Math.pow(sunDot, 8) * 0.48 * sunGlowStrength;
-        const core = Math.pow(sunDot, 128) * 1.9 * sunGlowStrength;
+        const halo = Math.pow(sunDot, 10) * 0.55 * sunGlowStrength;
+        const core = Math.pow(sunDot, 160) * 2.55 * sunGlowStrength;
         col.r += sunColor.r * (halo + core);
         col.g += sunColor.g * (halo + core);
         col.b += sunColor.b * (halo + core);
@@ -184,7 +184,7 @@ export class GlobalIlluminationSystem {
     let nadirHex = 0x3b4430;
     let sunHex = 0xfff5dc;
     let sunGlowStrength = 1.0;
-    let sunDir = new THREE.Vector3(0.65, 0.56, 0.51).normalize();
+    let sunDir = new THREE.Vector3(0.76, 0.28, 0.58).normalize();
     let softPanels: Array<{ pos: [number, number, number]; scale: [number, number, number]; color: number; intensity: number }> = [];
 
     if (tod === 'sunset') {
@@ -194,8 +194,8 @@ export class GlobalIlluminationSystem {
       groundHorizonHex = 0x6e4a30;
       nadirHex = 0x2c211a;
       sunHex = 0xffc66d;
-      sunGlowStrength = 1.4;
-      sunDir = new THREE.Vector3(0.84, 0.22, 0.49).normalize();
+      sunGlowStrength = 1.48;
+      sunDir = new THREE.Vector3(0.84, 0.20, 0.50).normalize();
       softPanels = [
         // Warm horizon softbox bounce on chrome & clearcoat sides
         { pos: [18, 4, 10], scale: [14, 5, 1], color: 0xffb36b, intensity: 1.8 },
@@ -311,10 +311,10 @@ export class GlobalIlluminationSystem {
       sunBounceStrength *= 0.42;
     }
 
-    // Mobile folds the skipped directional fillLight cleanly into the SH9 probe without washing out shadows
+    // Mobile folds the skipped directional fillLight & bloom sheen cleanly into SH9 probe + vivid env sun reflections
     if (isMobile) {
-      probeInt *= 1.1;
-      envInt = Math.min(1.28, envInt * 1.04);
+      probeInt *= 1.12;
+      envInt = Math.min(1.42, envInt * 1.12);
     }
 
     // Project multi-bounce sky + horizon scatter + solar lobe + anti-solar cool fill + earth bounce into SH9

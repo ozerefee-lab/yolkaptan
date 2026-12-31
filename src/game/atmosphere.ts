@@ -105,15 +105,16 @@ export class HighwayAtmosphere {
   private lightningFlash = 0;
   private isMobile = false;
   private colorDirty = false;
+  private slotKinds: Array<PuffParticle['kind'] | null> = [];
 
   constructor(opts?: { mobile?: boolean; lowEnd?: boolean }) {
     this.isMobile = Boolean(opts?.mobile || opts?.lowEnd);
     if (opts?.lowEnd) {
-      this.rainCount = 90;
-      this.puffCount = 20;
+      this.rainCount = 80;
+      this.puffCount = 12;
     } else if (opts?.mobile) {
-      this.rainCount = 120;
-      this.puffCount = 24;
+      this.rainCount = 110;
+      this.puffCount = 16;
     }
     this.group.name = 'highway-atmosphere';
     this.puffTex = createSoftPuffTexture();
@@ -147,6 +148,7 @@ export class HighwayAtmosphere {
     const puffMat = new THREE.MeshBasicMaterial({
       map: this.puffTex,
       transparent: true,
+      alphaTest: 0.04,
       opacity: 0.52,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -155,6 +157,7 @@ export class HighwayAtmosphere {
     this.puffMesh.frustumCulled = false;
     this.puffMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < this.puffCount; i++) {
+      this.slotKinds.push(null);
       this.puffs.push({
         active: false,
         life: 0,
@@ -308,19 +311,22 @@ export class HighwayAtmosphere {
     p.sizeStart = sizeStart;
     p.sizeEnd = sizeEnd;
     p.kind = kind;
-    if (kind === 'smoke') {
-      _pColor.setRGB(0.38, 0.4, 0.43);
-    } else if (kind === 'spray') {
-      _pColor.setRGB(0.76, 0.85, 0.94);
-    } else if (kind === 'mote') {
-      _pColor.setRGB(0.98, 0.92, 0.78);
-    } else if (kind === 'tiresmoke') {
-      _pColor.setRGB(0.92, 0.93, 0.95);
-    } else {
-      _pColor.setRGB(0.72, 0.61, 0.45);
+    if (this.slotKinds[idx] !== kind) {
+      this.slotKinds[idx] = kind;
+      if (kind === 'smoke') {
+        _pColor.setRGB(0.38, 0.4, 0.43);
+      } else if (kind === 'spray') {
+        _pColor.setRGB(0.76, 0.85, 0.94);
+      } else if (kind === 'mote') {
+        _pColor.setRGB(0.98, 0.92, 0.78);
+      } else if (kind === 'tiresmoke') {
+        _pColor.setRGB(0.92, 0.93, 0.95);
+      } else {
+        _pColor.setRGB(0.72, 0.61, 0.45);
+      }
+      this.puffMesh.setColorAt(idx, _pColor);
+      this.colorDirty = true;
     }
-    this.puffMesh.setColorAt(idx, _pColor);
-    this.colorDirty = true;
   }
 
   public getLightningFlash(): number {
@@ -611,6 +617,7 @@ export class HighwayAtmosphere {
 
     // Update & billboard all active particles toward camera
     let dirty = false;
+    let activeCount = 0;
     for (let i = 0; i < this.puffCount; i++) {
       const p = this.puffs[i];
       if (!p.active) continue;
@@ -624,6 +631,7 @@ export class HighwayAtmosphere {
         dirty = true;
         continue;
       }
+      activeCount++;
       const frac = p.life / p.maxLife;
       const easeOut = 1 - (1 - frac) * (1 - frac);
       p.x += p.vx * dt;
@@ -638,6 +646,7 @@ export class HighwayAtmosphere {
       this.puffMesh.setMatrixAt(i, _dummy.matrix);
       dirty = true;
     }
+    this.puffMesh.visible = activeCount > 0;
     if (dirty) {
       this.puffMesh.instanceMatrix.needsUpdate = true;
     }

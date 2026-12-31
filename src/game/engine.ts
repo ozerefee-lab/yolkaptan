@@ -427,10 +427,6 @@ export class TruckSimEngine {
   private isSoftwareGl: boolean;
   private isMobile = false;
   private isLowEndMobile = false;
-  private avgFrameMs = 16.7;
-  private dynScale = 1.0;
-  private dynScaleCooldown = 0;
-  private dynShadowOff = false;
   private tmpSize = new THREE.Vector2();
   private audio = new TruckAudioEngine();
 
@@ -450,6 +446,10 @@ export class TruckSimEngine {
   private waterNormalTex: THREE.CanvasTexture | null = null;
   private readonly waterTimeUniform: THREE.IUniform<number> = { value: 0 };
   private marineSystem: BosphorusMarineSystem | null = null;
+  private marineStraitCenter = { x: 0, z: 0 };
+  private marineIzmirCenter = { x: 0, z: 0 };
+  private lastRouteCacheKey = '';
+  private lastRouteCityIds: string[] = [];
   private mosqueToolkit: OttomanMosqueToolkit | null = null;
   private mosquePlacements: MosquePlacementInfo[] = [];
   private cityHouseDoors: HouseDoorInfo[] = [];
@@ -776,13 +776,13 @@ export class TruckSimEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.isMobile ? 1.18 : 1.12;
+    this.renderer.toneMappingExposure = this.isMobile ? 1.12 : 1.12;
     const bootDprCap = this.isSoftwareGl
       ? 1
       : this.isLowEndMobile
-        ? 1.05
+        ? 0.88
         : this.isMobile
-          ? 1.35
+          ? 1.0
           : Math.min(window.devicePixelRatio || 1, 2.5);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, bootDprCap));
     this.renderer.setSize(w, h);
@@ -790,7 +790,6 @@ export class TruckSimEngine {
     this.renderer.shadowMap.type = this.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     if (this.isMobile) {
       this.renderer.shadowMap.autoUpdate = false;
-      this.renderer.shadowMap.needsUpdate = true;
     }
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -1024,9 +1023,8 @@ export class TruckSimEngine {
     this.trailerShadowDisc.visible = false;
     this.scene.add(this.trailerShadowDisc);
 
-    // Apply initial atmosphere & initial mobile culling pass
+    // Apply initial atmosphere, compile all world shaders while visible, then run initial mobile culling pass
     this.applyTimeOfDay(this.wheelSettings.timeOfDay);
-    this.updateMobileCulling(true);
     this.syncTransforms();
     this.snapCameraImmediate();
 
@@ -1038,6 +1036,7 @@ export class TruckSimEngine {
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
+    this.updateMobileCulling(true);
 
     // Fetch live real-world Turkish Diyanet (method=13) prayer times cleanly in background
     this.ezanPlayer.setVolume((this.wheelSettings.masterVolume ?? 0.7) * (this.wheelSettings.ambientVolume ?? 0.75));
@@ -1603,9 +1602,10 @@ export class TruckSimEngine {
   private buildWorld(maxAniso: number): void {
     clearFlatTerrainZones();
 
-    // 0. Vast real-time Rayleigh + Mie atmospheric scattering sky dome
-    const skyGeo = new THREE.SphereGeometry(2600, 32, 20);
-    const skyMat = createAtmosphericSkyMaterial();
+    // 0. Vast real-time Rayleigh + Mie atmospheric scattering sky dome (sized within mobile camFar!)
+    const skyRadius = this.isMobile ? 620 : 2600;
+    const skyGeo = new THREE.SphereGeometry(skyRadius, this.isMobile ? 24 : 32, this.isMobile ? 16 : 20);
+    const skyMat = createAtmosphericSkyMaterial({ mobile: this.isMobile });
     updateAtmosphericSky(skyMat, {
       tod: this.wheelSettings.timeOfDay,
       weather: this.wheelSettings.weather ?? 'clear',
@@ -1614,6 +1614,7 @@ export class TruckSimEngine {
       timeSec: 0,
     });
     this.skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.skyDome.renderOrder = -10;
     this.scene.add(this.skyDome);
 
     // 0b. Real 3D solar starburst corona sprite for golden-hour lens flare & sunlit tree backlighting
@@ -1628,8 +1629,10 @@ export class TruckSimEngine {
       opacity: 0.92,
     });
     this.sunFlareSprite = new THREE.Sprite(flareMat);
-    this.sunFlareSprite.scale.set(580, 580, 1);
-    this.sunFlareSprite.position.set(1050, 250, 660);
+    const flareDist = this.isMobile ? 560 : 1240;
+    const flareScale = Math.round((flareDist / 1240) * 580);
+    this.sunFlareSprite.scale.set(flareScale, flareScale, 1);
+    this.sunFlareSprite.position.copy(this.giSunDir).multiplyScalar(flareDist);
     this.scene.add(this.sunFlareSprite);
 
     // 1. Massive 3.3km x 2.5km Turkey terrain mesh with bump-mapped hills, Uludağ & Bolu mountains
@@ -1650,7 +1653,7 @@ export class TruckSimEngine {
       metalness: 0.0,
       envMapIntensity: 0.42,
     });
-    this.terrainShader = applyTerrainProceduralNoiseShader(terrainMat);
+    this.terrainShader = applyTerrainProceduralNoiseShader(terrainMat, this.isMobile);
     const terrain = new THREE.Mesh(terrainGeo, terrainMat);
     terrain.receiveShadow = true;
     this.scene.add(terrain);
@@ -1665,13 +1668,13 @@ export class TruckSimEngine {
       color: 0xf4f6f8,
       roughness: 1.0,
       metalness: 0.08,
-      envMapIntensity: this.isMobile ? 0.78 : 0.92,
+      envMapIntensity: this.isMobile ? 0.95 : 0.92,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
-    this.asphaltNoise = applyAsphaltProceduralNoiseShader(roadMat);
+    this.asphaltNoise = applyAsphaltProceduralNoiseShader(roadMat, this.isMobile);
     this.roadMat = roadMat;
 
     const metalMaps = createBrushedMetalMaps(maxAniso);
@@ -2420,7 +2423,7 @@ export class TruckSimEngine {
     const tier2Geo = new THREE.ConeGeometry(2.5, 4.8, 9);
     const tier3Geo = new THREE.ConeGeometry(1.7, 4.2, 8);
     const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
-    applyWindSwayShader(crownMat, this.windTimeUniform, this.windStrengthUniform, 0.34, 'pine', this.sunDirUniform, this.sunColorUniform);
+    applyWindSwayShader(crownMat, this.windTimeUniform, this.windStrengthUniform, 0.34, 'pine', this.sunDirUniform, this.sunColorUniform, this.isMobile);
 
     const treeCount = this.isLowEndMobile ? 64 : this.isMobile ? 88 : 360;
     const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
@@ -2572,7 +2575,7 @@ export class TruckSimEngine {
     // Low Mediterranean scrub / olive bush clusters across hills
     const bushGeo = new THREE.IcosahedronGeometry(1.3, 1);
     const bushMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94 });
-    applyWindSwayShader(bushMat, this.windTimeUniform, this.windStrengthUniform, 0.18, 'bush', this.sunDirUniform, this.sunColorUniform);
+    applyWindSwayShader(bushMat, this.windTimeUniform, this.windStrengthUniform, 0.18, 'bush', this.sunDirUniform, this.sunColorUniform, this.isMobile);
     const bushCount = this.isLowEndMobile ? 48 : this.isMobile ? 68 : 320;
     const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
     let buPlaced = 0;
@@ -2605,7 +2608,7 @@ export class TruckSimEngine {
     const leafTrunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 4.2, 7);
     const leafGeo = new THREE.IcosahedronGeometry(2.6, 1);
     const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
-    applyWindSwayShader(leafMat, this.windTimeUniform, this.windStrengthUniform, 0.32, 'broad', this.sunDirUniform, this.sunColorUniform);
+    applyWindSwayShader(leafMat, this.windTimeUniform, this.windStrengthUniform, 0.32, 'broad', this.sunDirUniform, this.sunColorUniform, this.isMobile);
     const broadCount = this.isLowEndMobile ? 36 : this.isMobile ? 48 : 200;
     const leafTrunkInst = new THREE.InstancedMesh(leafTrunkGeo, trunkMat, broadCount);
     const leafCrownInst = new THREE.InstancedMesh(leafGeo, leafMat, broadCount * 3);
@@ -2659,7 +2662,7 @@ export class TruckSimEngine {
     const aveTrunkGeo = new THREE.CylinderGeometry(0.24, 0.42, 6.2, 8);
     const aveLeafGeo = new THREE.IcosahedronGeometry(3.2, 1);
     const aveLeafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84 });
-    applyWindSwayShader(aveLeafMat, this.windTimeUniform, this.windStrengthUniform, 0.38, 'ave', this.sunDirUniform, this.sunColorUniform);
+    applyWindSwayShader(aveLeafMat, this.windTimeUniform, this.windStrengthUniform, 0.38, 'ave', this.sunDirUniform, this.sunColorUniform, this.isMobile);
     const aveMax = this.isLowEndMobile ? 28 : this.isMobile ? 40 : 120;
     const aveTrunks = new THREE.InstancedMesh(aveTrunkGeo, trunkMat, aveMax);
     const aveCrowns = new THREE.InstancedMesh(aveLeafGeo, aveLeafMat, aveMax * 3);
@@ -2940,9 +2943,9 @@ export class TruckSimEngine {
       roughness: 0.84,
       metalness: 0.04,
     });
-    applyInteriorMappingShader(aptMat, 'apt');
-    applyInteriorMappingShader(towerMat, 'tower');
-    applyInteriorMappingShader(warmMat, 'warm');
+    applyInteriorMappingShader(aptMat, 'apt', this.isMobile);
+    applyInteriorMappingShader(towerMat, 'tower', this.isMobile);
+    applyInteriorMappingShader(warmMat, 'warm', this.isMobile);
     this.emissiveWindowMats.push(aptMat, towerMat, warmMat);
     const bldgMats = [aptMat, towerMat, warmMat];
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.86, metalness: 0.1 });
@@ -3343,10 +3346,10 @@ export class TruckSimEngine {
       ? new THREE.MeshStandardMaterial({
           color: 0x09354d,
           normalMap: waterNormalTex,
-          normalScale: new THREE.Vector2(0.85, 0.85),
-          roughness: 0.34,
-          metalness: 0.18,
-          envMapIntensity: 0.55,
+          normalScale: new THREE.Vector2(0.9, 0.9),
+          roughness: 0.22,
+          metalness: 0.26,
+          envMapIntensity: 1.15,
         })
       : new THREE.MeshPhysicalMaterial({
           color: 0x09354d,
@@ -3356,9 +3359,9 @@ export class TruckSimEngine {
           metalness: 0.16,
           clearcoat: 0.32,
           clearcoatRoughness: 0.28,
-          envMapIntensity: 0.55,
+          envMapIntensity: 0.65,
         });
-    applyWaterWaveShader(waterMat, this.waterTimeUniform);
+    applyWaterWaveShader(waterMat, this.waterTimeUniform, this.sunDirUniform, this.sunColorUniform);
     const izm = getCityById('izmir');
     const aegeanBay = new THREE.Mesh(
       createSubdividedDiscGeometry(240, this.isMobile ? 8 : 14, 40),
@@ -3395,6 +3398,8 @@ export class TruckSimEngine {
     this.scene.add(strait);
 
     // Skeletal-animated leaping Bosphorus & Aegean fish with splash rings & droplets
+    this.marineStraitCenter = { x: sMid.x, z: sMid.z };
+    this.marineIzmirCenter = { x: izm.x - 245, z: izm.z + 20 };
     this.marineSystem = createBosphorusMarineSystem({
       straitCenter: { x: sMid.x, z: sMid.z, tx: sMid.tx, tz: sMid.tz, nx: sMid.nx, nz: sMid.nz },
       izmirBayCenter: { x: izm.x - 245, z: izm.z + 20 },
@@ -7076,7 +7081,7 @@ export class TruckSimEngine {
     if (this.roadMat && 'roughness' in this.roadMat) {
       this.roadMat.roughness = isRain ? 0.56 : isFog ? 0.82 : 0.96;
       this.roadMat.metalness = isRain ? 0.24 : 0.08;
-      this.roadMat.envMapIntensity = isRain ? 1.75 : 0.92;
+      this.roadMat.envMapIntensity = isRain ? 1.8 : this.isMobile ? 0.98 : 0.92;
     }
     if (this.asphaltNoise) {
       this.asphaltNoise.wetness.value = isStorm ? 1.0 : isRain ? 0.86 : isFog ? 0.26 : 0.0;
@@ -7190,8 +7195,9 @@ export class TruckSimEngine {
         this.scene.remove(this.headlightSpot);
       }
     }
-    this.baseExposure = exposure;
-    this.renderer.toneMappingExposure = exposure * this.autoExposureGain;
+    const effectiveExposure = exposure * (this.isMobile ? 1.04 : 1.0);
+    this.baseExposure = effectiveExposure;
+    this.renderer.toneMappingExposure = effectiveExposure * this.autoExposureGain;
     if (this.sunFlareSprite) {
       this.sunFlareSprite.visible = flareVisible;
       (this.sunFlareSprite.material as THREE.SpriteMaterial).opacity = flareOpacity;
@@ -8045,36 +8051,24 @@ export class TruckSimEngine {
       return Math.min(1, preset.renderScale);
     }
     if (this.isMobile) {
-      const effectiveDynScale = isUltra ? 1.0 : this.dynScale;
       if (this.isLowEndMobile) {
-        return Math.max(0.75, Math.min(rawDpr, 1.05) * effectiveDynScale);
+        return Math.min(rawDpr, 0.88);
       }
       if (isUltra) {
-        return Math.min(rawDpr, 1.85);
+        return Math.min(rawDpr, 1.28);
       }
       if (isQuality) {
-        return Math.max(0.8, Math.min(rawDpr, 1.5) * effectiveDynScale);
+        return Math.min(rawDpr, 1.15);
       }
       if (mode === 'balanced') {
-        return Math.max(0.78, Math.min(rawDpr, 1.28) * effectiveDynScale);
+        return Math.min(rawDpr, 1.0);
       }
-      return Math.max(0.75, Math.min(rawDpr, 1.05) * effectiveDynScale);
+      return Math.min(rawDpr, 0.9);
     }
     const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.5) : Math.min(Math.max(rawDpr, 1.25), 2.0);
     return isUltra
       ? Math.min(maxAllowedPr, Math.max(rawDpr, 1.5))
       : Math.max(1.0, Math.min(maxAllowedPr, rawDpr * preset.renderScale));
-  }
-
-  private syncMobilePixelRatio(): void {
-    if (!this.isMobile || this.isSoftwareGl) return;
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
-    const targetPr = this.computeTargetPixelRatio();
-    if (Math.abs(this.renderer.getPixelRatio() - targetPr) > 0.02) {
-      this.renderer.setPixelRatio(targetPr);
-      this.renderer.setSize(w, h);
-    }
   }
 
   private applyGraphicsQuality(): void {
@@ -8093,34 +8087,23 @@ export class TruckSimEngine {
       this.renderer.setSize(w, h);
     }
 
-    // Dynamic shadow map resolution (never use crushing 4096x4096; cap mobile shadows cleanly)
+    // Dynamic shadow map resolution (mobile keeps soft contact shadows for 60fps zero-spike performance across all presets)
     const effectiveShadowQ: ShadowQuality =
-      this.isSoftwareGl || this.isLowEndMobile
-        ? 'off'
-        : this.isMobile && (shadowQ === 'high' || shadowQ === 'ultra')
-          ? 'medium'
-          : shadowQ;
+      this.isSoftwareGl || this.isLowEndMobile || this.isMobile ? 'off' : shadowQ;
     if (!this.isSoftwareGl && this.lastAppliedShadowQ !== effectiveShadowQ) {
       this.lastAppliedShadowQ = effectiveShadowQ;
       const enabled = effectiveShadowQ !== 'off';
       this.renderer.shadowMap.enabled = enabled;
       if (this.sunLight) {
         this.sunLight.castShadow = enabled;
-        const mapSz = this.isMobile
-          ? 512
-          : effectiveShadowQ === 'ultra'
-            ? 2048
-            : 1024;
+        const mapSz = effectiveShadowQ === 'ultra' ? 2048 : 1024;
         if (enabled && this.sunLight.shadow.mapSize.x !== mapSz) {
           this.sunLight.shadow.mapSize.set(mapSz, mapSz);
           this.sunLight.shadow.map?.dispose();
           this.sunLight.shadow.map = null;
         }
       }
-      if (this.isMobile) {
-        this.renderer.shadowMap.autoUpdate = false;
-      }
-      this.renderer.shadowMap.needsUpdate = true;
+      this.renderer.shadowMap.needsUpdate = enabled;
     }
 
     if (this.composer && this.casPass) {
@@ -9186,13 +9169,19 @@ export class TruckSimEngine {
     this.sunLight.target.position.set(p.x, 0, p.z);
     if (this.wheelSettings.timeOfDay === 'sunset') {
       this.sunLight.position.set(p.x + 168, 40, p.z + 100);
-      if (this.sunFlareSprite) this.sunFlareSprite.position.set(p.x + 1050, 250, p.z + 625);
     } else if (this.wheelSettings.timeOfDay === 'morning') {
       // Exact match to giSunDir (0.76, 0.28, 0.58) so sky sun, flare & shadows align seamlessly!
       this.sunLight.position.set(p.x + 152, 56, p.z + 116);
-      if (this.sunFlareSprite) this.sunFlareSprite.position.set(p.x + 950, 350, p.z + 725);
     } else {
       this.sunLight.position.set(p.x + 40, 85, p.z - 40);
+    }
+    if (this.sunFlareSprite && this.wheelSettings.timeOfDay !== 'night') {
+      const flareDist = this.isMobile ? 560 : 1240;
+      this.sunFlareSprite.position.set(
+        p.x + this.giSunDir.x * flareDist,
+        Math.max(40, this.giSunDir.y * flareDist),
+        p.z + this.giSunDir.z * flareDist
+      );
     }
 
     // Update articulated trailer position attached to 5th-wheel hitch
@@ -9949,29 +9938,16 @@ export class TruckSimEngine {
     this.lastFrameMs = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
-    if (!this.isSoftwareGl && rawDt > 0.002 && rawDt < 0.25 && this.screenState === 'playing') {
-      const frameMs = rawDt * 1000;
-      this.avgFrameMs = this.avgFrameMs * 0.95 + frameMs * 0.05;
-      if (this.isMobile && (this.wheelSettings.upscaleMode ?? 'balanced') !== 'ultra') {
-        this.dynScaleCooldown = Math.max(0, this.dynScaleCooldown - dt);
-        if (this.dynScaleCooldown <= 0) {
-          if (this.avgFrameMs > 28.5 && this.dynScale > 0.78) {
-            this.dynScale = Math.max(0.78, Math.round((this.dynScale - 0.1) * 100) / 100);
-            this.dynScaleCooldown = 2.8;
-            this.syncMobilePixelRatio();
-          } else if (this.avgFrameMs < 18.5 && this.dynScale < 1.0) {
-            this.dynScale = Math.min(1.0, Math.round((this.dynScale + 0.08) * 100) / 100);
-            this.dynScaleCooldown = 5.0;
-            this.syncMobilePixelRatio();
-          }
-        }
-      }
-    }
-
     this.signalTimer += dt;
     this.waterTimeUniform.value = this.signalTimer;
     if (this.marineSystem && (this.screenState === 'playing' || !this.isMobile)) {
-      this.marineSystem.update(dt, this.signalTimer);
+      const nearMarine =
+        !this.isMobile ||
+        Math.hypot(this.physics.x - this.marineStraitCenter.x, this.physics.z - this.marineStraitCenter.z) < 650 ||
+        Math.hypot(this.physics.x - this.marineIzmirCenter.x, this.physics.z - this.marineIzmirCenter.z) < 550;
+      if (nearMarine) {
+        this.marineSystem.update(dt, this.signalTimer);
+      }
     }
     if (now - this.lastPrayerPollMs > 1000) {
       this.lastPrayerPollMs = now;
@@ -10473,14 +10449,6 @@ export class TruckSimEngine {
       }
     }
 
-    // On mobile refresh shadow map every 6th frame when shadows are explicitly enabled
-    if (this.isMobile && this.renderer.shadowMap.enabled) {
-      this.mirrorFrameCounter++;
-      if (this.mirrorFrameCounter % 6 === 0) {
-        this.renderer.shadowMap.needsUpdate = true;
-      }
-    }
-
     if (this.composer && ((this.wheelSettings.casSharpness ?? 0.44) > 0.01 || this.wheelSettings.cinematicGrade !== false)) {
       this.composer.render();
     } else {
@@ -10501,6 +10469,16 @@ export class TruckSimEngine {
       const nearRemote = this.getNearRemoteToBoard();
       const ridingHost = this.ridingDriverId ? this.remoteTrucks.get(this.ridingDriverId) : undefined;
       const ridingSpec = ridingHost ? getTruckById(ridingHost.state.truckId) : undefined;
+
+      let routeCityIds: string[] = [];
+      if (this.activeJob && destCity) {
+        const routeKey = `${nearestCity.id}:${destCity.id}`;
+        if (this.lastRouteCacheKey !== routeKey) {
+          this.lastRouteCacheKey = routeKey;
+          this.lastRouteCityIds = findRouteBetweenCities(nearestCity.id, destCity.id).cityIds;
+        }
+        routeCityIds = this.lastRouteCityIds;
+      }
 
       this.callbacks.onHudUpdate({
         speedKmh: Math.round(Math.abs(this.physics.speedMs) * 3.6),
@@ -10525,7 +10503,7 @@ export class TruckSimEngine {
                 originId: this.activeJob.job.originCityId,
                 destinationId: destCity.id,
                 destinationName: destCity.name,
-                routeCityIds: findRouteBetweenCities(nearestCity.id, destCity.id).cityIds,
+                routeCityIds,
                 distanceRemainingM: Math.round(distM),
                 distanceRemainingKm: Math.round(distM * 0.36),
                 elapsedSec: Math.round(this.activeJob.elapsedSec),

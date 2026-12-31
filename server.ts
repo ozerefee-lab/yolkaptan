@@ -216,7 +216,14 @@ function loadSocialData(): PersistedSocialData {
 
 function sanitizeRoomCode(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = raw.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12);
+  const folded = raw
+    .replace(/[Çç]/g, 'C')
+    .replace(/[Ğğ]/g, 'G')
+    .replace(/[İı]/g, 'I')
+    .replace(/[Öö]/g, 'O')
+    .replace(/[Şş]/g, 'S')
+    .replace(/[Üü]/g, 'U');
+  const cleaned = folded.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12);
   return cleaned;
 }
 
@@ -808,27 +815,32 @@ async function startServer(): Promise<void> {
       if (type === 'create') {
         const name = sanitizeName(parsed.name);
         const requestedCode = sanitizeRoomCode(parsed.room);
-        if (requestedCode && requestedCode.length < 3) {
+        if (requestedCode && requestedCode.length < 2) {
           ws.send(
             JSON.stringify({
               type: 'error',
               code: 'INVALID_CODE',
-              message: 'Oda kodu en az 3 karakter olmalıdır.',
+              message: 'Oda kodu en az 2 karakter olmalıdır.',
             })
           );
           return;
         }
 
         const code = requestedCode || generateUniqueRoomCode(rooms);
-        if (rooms.has(code)) {
-          ws.send(
-            JSON.stringify({
-              type: 'error',
-              code: 'ROOM_EXISTS',
-              message: `"${code}" oda kodu zaten kullanımda. Başka bir kod yaz veya "Odaya Katıl"dan gir.`,
-            })
-          );
-          return;
+        const existingRoom = rooms.get(code);
+        if (existingRoom) {
+          if (existingRoom.players.size === 0) {
+            rooms.delete(code);
+          } else {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'ROOM_EXISTS',
+                message: `"${code}" oda kodu zaten kullanımda. Başka bir kod yaz veya "Odaya Katıl"dan gir.`,
+              })
+            );
+            return;
+          }
         }
 
         if (session.player) {

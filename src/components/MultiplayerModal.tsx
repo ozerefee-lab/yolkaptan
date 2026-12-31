@@ -16,10 +16,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type {
-  CreateRoomOptions,
-  JoinRoomOptions,
-  MultiplayerStatus,
+import {
+  sanitizeRoomCodeClient,
+  type CreateRoomOptions,
+  type JoinRoomOptions,
+  type MultiplayerStatus,
 } from '../game/multiplayer';
 import type {
   PublicRoomSummary,
@@ -185,11 +186,12 @@ export function MultiplayerModal({
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     onClearError();
-    const code = joinCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    const code = sanitizeRoomCodeClient(joinCode);
     if (code.length < 2) {
       setRoomsError('Katılmak için en az 2 karakterli bir oda kodu girin.');
       return;
     }
+    setJoinCode(code);
     onDriverNameChange(cleanDriverName);
     onJoinRoom(
       {
@@ -231,11 +233,16 @@ export function MultiplayerModal({
     e.preventDefault();
     onClearError();
     const city = CITY_HUBS.find((c) => c.id === createCityId) ?? CITY_HUBS[1];
-    const cleanCode = createCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    const cleanCode = sanitizeRoomCodeClient(createCode);
+    if (cleanCode.length === 1) {
+      setRoomsError('Oda kodu en az 2 karakter olmalıdır (veya boş bırakıp otomatik kod al).');
+      return;
+    }
+    if (cleanCode) setCreateCode(cleanCode);
     onDriverNameChange(cleanDriverName);
     onCreateRoom(
       {
-        room: cleanCode.length >= 3 ? cleanCode : undefined,
+        room: cleanCode.length >= 2 ? cleanCode : undefined,
         title: createTitle.trim() || `${cleanDriverName} Konvoyu`,
         isPublic: createPublic,
         password: createPassword.trim() || undefined,
@@ -300,14 +307,18 @@ export function MultiplayerModal({
                   ? 'text-emerald-300'
                   : isConnecting
                   ? 'text-amber-300'
-                  : 'text-slate-400'
+                  : roomsError
+                  ? 'text-rose-300'
+                  : 'text-sky-300'
               }`}
             >
               {isConnected
-                ? `Bağlı · ${activeCode}`
+                ? `Odada · ${activeCode}`
                 : isConnecting
                 ? 'Bağlanılıyor…'
-                : 'Bağlı değil'}
+                : roomsError
+                ? 'Sunucu Erişimi Yok'
+                : 'Sunucu Hazır'}
             </span>
             <button
               type="button"
@@ -322,18 +333,68 @@ export function MultiplayerModal({
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto sim-scroll p-4 sm:p-5 space-y-4">
-          {/* Clear Error Banner */}
+          {/* Clear Error Banner with 1-tap Create/Join recovery */}
           {mpError && (
-            <div className="flex items-start justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-rose-950/75 border border-rose-500/45 text-rose-100 text-xs">
-              <span>{mpError}</span>
-              <button
-                type="button"
-                onClick={onClearError}
-                className="text-rose-200 hover:text-white shrink-0 cursor-pointer"
-                aria-label="Hatayı Kapat"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+            <div className="flex flex-col gap-2 px-3.5 py-2.5 rounded-lg bg-rose-950/75 border border-rose-500/45 text-rose-100 text-xs">
+              <div className="flex items-start justify-between gap-3">
+                <span>{mpError}</span>
+                <button
+                  type="button"
+                  onClick={onClearError}
+                  className="text-rose-200 hover:text-white shrink-0 cursor-pointer"
+                  aria-label="Hatayı Kapat"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {mpError.includes('bulunamadı') && sanitizeRoomCodeClient(joinCode).length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const code = sanitizeRoomCodeClient(joinCode);
+                    const city = CITY_HUBS.find((c) => c.id === createCityId) ?? CITY_HUBS[1];
+                    onClearError();
+                    onDriverNameChange(cleanDriverName);
+                    onCreateRoom(
+                      {
+                        room: code,
+                        title: `${cleanDriverName} Konvoyu`,
+                        isPublic: true,
+                        password: joinPassword.trim() || undefined,
+                        cityId: city.id,
+                        cityName: city.name,
+                        maxPlayers: 16,
+                      },
+                      cleanDriverName,
+                      teleportOnCreate ? city.id : undefined
+                    );
+                  }}
+                  className="self-start h-8 px-3 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                >
+                  &quot;{sanitizeRoomCodeClient(joinCode)}&quot; Koduyla Odayı Şimdi Kur
+                </button>
+              )}
+              {mpError.includes('zaten kullanımda') && sanitizeRoomCodeClient(createCode).length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const code = sanitizeRoomCodeClient(createCode);
+                    onClearError();
+                    onDriverNameChange(cleanDriverName);
+                    onJoinRoom(
+                      {
+                        room: code,
+                        password: createPassword.trim() || undefined,
+                        createIfMissing: false,
+                      },
+                      cleanDriverName
+                    );
+                  }}
+                  className="self-start h-8 px-3 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                >
+                  &quot;{sanitizeRoomCodeClient(createCode)}&quot; Odasına Katıl
+                </button>
+              )}
             </div>
           )}
 
@@ -644,9 +705,7 @@ export function MultiplayerModal({
                         maxLength={12}
                         value={joinCode}
                         onChange={(e) =>
-                          setJoinCode(
-                            e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '')
-                          )
+                          setJoinCode(sanitizeRoomCodeClient(e.target.value))
                         }
                         placeholder="Oda Kodu (Örn: TR4K8P)"
                         className="flex-1 h-11 px-3 rounded-lg bg-[#151d29] border border-white/15 text-sm font-mono-num uppercase tracking-wider text-white focus:outline-none focus:border-amber-400"
@@ -881,9 +940,7 @@ export function MultiplayerModal({
                           maxLength={12}
                           value={createCode}
                           onChange={(e) =>
-                            setCreateCode(
-                              e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '')
-                            )
+                            setCreateCode(sanitizeRoomCodeClient(e.target.value))
                           }
                           placeholder="TR4K8P"
                           className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-[#151d29] border border-white/15 text-sm font-mono-num uppercase text-amber-300 focus:outline-none focus:border-amber-400"

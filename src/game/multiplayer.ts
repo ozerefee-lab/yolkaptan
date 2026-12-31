@@ -8,6 +8,7 @@ import type {
 
 export type MultiplayerStatus = 'disconnected' | 'connecting' | 'connected';
 
+export const CLOUD_PUBLIC_ORIGIN = 'https://yolkaptan-3d-t-r-sim-lat-r.ai.studio';
 const CLOUD_SHARED_ORIGIN =
   'https://ais-pre-dyem2np66trajryulmwxzz-919989240252.europe-west2.run.app';
 const CLOUD_DEV_ORIGIN =
@@ -90,19 +91,35 @@ function isPackagedLocalApp(): boolean {
   return false;
 }
 
+function isAiStudioAuthPreview(): boolean {
+  if (typeof window === 'undefined') return false;
+  const { hostname } = window.location;
+  return (
+    /^(ais-dev-|ais-pre-)/i.test(hostname) ||
+    /\.run\.app$/i.test(hostname)
+  );
+}
+
 export function getCandidateServerOrigins(): string[] {
-  if (typeof window === 'undefined') return [CLOUD_SHARED_ORIGIN];
-  const candidates: string[] = [];
-  if (!isPackagedLocalApp()) {
-    candidates.push(window.location.origin);
+  if (typeof window === 'undefined') return [CLOUD_PUBLIC_ORIGIN];
+  // Packaged APKs & AI Studio cookie-gated previews MUST meet on the exact same open public origin
+  // so PC players and Android APK players always share the same live room list!
+  if (isPackagedLocalApp()) {
+    return [CLOUD_PUBLIC_ORIGIN, CLOUD_SHARED_ORIGIN, CLOUD_DEV_ORIGIN];
   }
-  candidates.push(CLOUD_SHARED_ORIGIN, CLOUD_DEV_ORIGIN);
-  return Array.from(new Set(candidates));
+  if (isAiStudioAuthPreview()) {
+    return Array.from(
+      new Set([CLOUD_PUBLIC_ORIGIN, window.location.origin, CLOUD_SHARED_ORIGIN, CLOUD_DEV_ORIGIN])
+    );
+  }
+  return Array.from(new Set([window.location.origin, CLOUD_PUBLIC_ORIGIN]));
 }
 
 export function getShareableAppOrigin(): string {
-  if (typeof window === 'undefined') return CLOUD_SHARED_ORIGIN;
-  return isPackagedLocalApp() ? CLOUD_SHARED_ORIGIN : window.location.origin;
+  if (typeof window === 'undefined') return CLOUD_PUBLIC_ORIGIN;
+  return isPackagedLocalApp() || isAiStudioAuthPreview()
+    ? CLOUD_PUBLIC_ORIGIN
+    : window.location.origin;
 }
 
 function toWebSocketUrl(httpOrigin: string): string {
@@ -112,7 +129,14 @@ function toWebSocketUrl(httpOrigin: string): string {
 }
 
 export function sanitizeRoomCodeClient(raw: string): string {
-  return raw.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12);
+  const folded = raw
+    .replace(/[Çç]/g, 'C')
+    .replace(/[Ğğ]/g, 'G')
+    .replace(/[İı]/g, 'I')
+    .replace(/[Öö]/g, 'O')
+    .replace(/[Şş]/g, 'S')
+    .replace(/[Üü]/g, 'U');
+  return folded.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12);
 }
 
 export class MultiplayerClient {
