@@ -1267,10 +1267,12 @@ export function createNeighborhoodBazaarToolkit(
     sampleGroundY
   ) => {
     for (let i = 0; i < barberPoles.length; i++) {
-      barberPoles[i].rotation.y = elapsedSec * 2.6;
+      const pole = barberPoles[i];
+      if (isMobile && pole.parent && !pole.parent.visible) continue;
+      pole.rotation.y = elapsedSec * 2.6;
     }
 
-    const cullDistSq = isMobile ? 210 * 210 : 460 * 460;
+    const cullDistSq = isMobile ? 135 * 135 : 460 * 460;
     for (let i = 0; i < citizens.length; i++) {
       const c = citizens[i];
       const { hips, spine, head, leftArm, rightArm, leftLeg, rightLeg } = c.bones;

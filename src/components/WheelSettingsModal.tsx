@@ -1,6 +1,6 @@
 import { RotateCcw, Vibrate, X } from 'lucide-react';
 import { GRAPHICS_PRESETS, UPSCALE_PRESETS, WEATHER_OPTIONS } from '../game/casShader';
-import { DEFAULT_WHEEL_SETTINGS } from '../game/catalog';
+import { getDefaultWheelSettings } from '../game/economy';
 import type { GraphicsPreset, LiveInputState, ShadowQuality, TimeOfDay, TransmissionMode, WeatherType, WheelSettings } from '../game/types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -64,7 +64,7 @@ export function WheelSettingsModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onChange({ ...DEFAULT_WHEEL_SETTINGS, timeOfDay: settings.timeOfDay })}
+              onClick={() => onChange({ ...getDefaultWheelSettings(), timeOfDay: settings.timeOfDay })}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs text-slate-300 border border-white/15 hover:bg-white/10 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />

@@ -770,17 +770,23 @@ export class TruckSimEngine {
     const h = container.clientHeight || window.innerHeight;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobile,
       powerPreference: 'high-performance',
       stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.isMobile ? 1.18 : 1.12;
-    const bootDprCap = this.isSoftwareGl ? 1 : this.isLowEndMobile ? 1.6 : Math.min(window.devicePixelRatio || 1, 2.75);
+    const bootDprCap = this.isSoftwareGl
+      ? 1
+      : this.isLowEndMobile
+        ? 1.05
+        : this.isMobile
+          ? 1.35
+          : Math.min(window.devicePixelRatio || 1, 2.5);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, bootDprCap));
     this.renderer.setSize(w, h);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isLowEndMobile;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isMobile;
     this.renderer.shadowMap.type = this.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     if (this.isMobile) {
       this.renderer.shadowMap.autoUpdate = false;
@@ -819,7 +825,7 @@ export class TruckSimEngine {
     this.scene = new THREE.Scene();
     this.gi = new GlobalIlluminationSystem(this.renderer, this.scene);
 
-    const camFar = this.isLowEndMobile ? 850 : this.isMobile ? 1600 : 3800;
+    const camFar = this.isLowEndMobile ? 760 : this.isMobile ? 1050 : 3800;
     this.camera = new THREE.PerspectiveCamera(58, w / h, 0.25, camFar);
 
     // Desktop hardware GPUs run lightweight MSAA + single-pass CAS + vibrant grading
@@ -855,8 +861,8 @@ export class TruckSimEngine {
     this.sunLight = new THREE.DirectionalLight(0xffbc68, 2.45);
     this.sunLight.position.set(155, 36, 95);
     if (!this.isSoftwareGl && !this.isLowEndMobile) {
-      this.sunLight.castShadow = true;
-      const bootShadowSz = this.isMobile ? 1024 : 2048;
+      this.sunLight.castShadow = !this.isMobile;
+      const bootShadowSz = this.isMobile ? 512 : 2048;
       this.sunLight.shadow.mapSize.set(bootShadowSz, bootShadowSz);
       this.sunLight.shadow.camera.near = 18;
       this.sunLight.shadow.camera.far = 300;
@@ -867,7 +873,7 @@ export class TruckSimEngine {
       this.sunLight.shadow.camera.bottom = -d;
       this.sunLight.shadow.bias = -0.00045;
       this.sunLight.shadow.normalBias = 0.028;
-      this.sunLight.shadow.radius = this.isMobile ? 1.8 : 2.6;
+      this.sunLight.shadow.radius = this.isMobile ? 1.5 : 2.6;
     }
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
@@ -890,7 +896,7 @@ export class TruckSimEngine {
 
     // Build textures & static scenic world
     const maxAniso = Math.min(
-      this.isLowEndMobile ? 4 : this.isMobile ? 8 : 16,
+      this.isLowEndMobile ? 2 : this.isMobile ? 4 : 16,
       this.renderer.capabilities.getMaxAnisotropy()
     );
     this.contactShadowTex = createContactShadowTexture();
@@ -1282,8 +1288,8 @@ export class TruckSimEngine {
   private registerMobileCullGroup(obj: THREE.Object3D, x: number, z: number, maxDistM: number): void {
     if (!this.isMobile) return;
     const effectiveDist = this.isLowEndMobile
-      ? Math.min(maxDistM, 280)
-      : Math.min(maxDistM, maxDistM >= 600 ? 430 : 350);
+      ? Math.min(maxDistM, 230)
+      : Math.min(maxDistM, maxDistM >= 600 ? 360 : 290);
     this.mobileCullGroups.push({
       obj,
       x,
@@ -2416,7 +2422,7 @@ export class TruckSimEngine {
     const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
     applyWindSwayShader(crownMat, this.windTimeUniform, this.windStrengthUniform, 0.34, 'pine', this.sunDirUniform, this.sunColorUniform);
 
-    const treeCount = this.isLowEndMobile ? 96 : this.isMobile ? 125 : 360;
+    const treeCount = this.isLowEndMobile ? 64 : this.isMobile ? 88 : 360;
     const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
     const tier1Inst = new THREE.InstancedMesh(tier1Geo, crownMat, treeCount);
     const tier2Inst = new THREE.InstancedMesh(tier2Geo, crownMat, treeCount);
@@ -2516,11 +2522,11 @@ export class TruckSimEngine {
     tier1Inst.computeBoundingSphere();
     tier2Inst.computeBoundingSphere();
     tier3Inst.computeBoundingSphere();
-    if (!this.isSoftwareGl && !this.isLowEndMobile) {
+    if (!this.isSoftwareGl && !this.isMobile) {
       trunkInst.castShadow = true;
       tier1Inst.castShadow = true;
       tier2Inst.castShadow = true;
-      tier3Inst.castShadow = !this.isMobile;
+      tier3Inst.castShadow = true;
       tier1Inst.receiveShadow = true;
       tier2Inst.receiveShadow = true;
     }
@@ -2536,7 +2542,7 @@ export class TruckSimEngine {
       roughness: 0.94,
       metalness: 0.04,
     });
-    const rockCount = this.isMobile ? 38 : 140;
+    const rockCount = this.isLowEndMobile ? 24 : this.isMobile ? 32 : 140;
     const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
     let rPlaced = 0;
     for (let attempt = 0; attempt < 600 && rPlaced < rockCount; attempt++) {
@@ -2559,7 +2565,7 @@ export class TruckSimEngine {
     rockInst.computeBoundingSphere();
     if (!this.isSoftwareGl && !this.isLowEndMobile) {
       rockInst.castShadow = !this.isMobile;
-      rockInst.receiveShadow = true;
+      rockInst.receiveShadow = !this.isMobile;
     }
     this.scene.add(rockInst);
 
@@ -2567,7 +2573,7 @@ export class TruckSimEngine {
     const bushGeo = new THREE.IcosahedronGeometry(1.3, 1);
     const bushMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94 });
     applyWindSwayShader(bushMat, this.windTimeUniform, this.windStrengthUniform, 0.18, 'bush', this.sunDirUniform, this.sunColorUniform);
-    const bushCount = this.isMobile ? 80 : 320;
+    const bushCount = this.isLowEndMobile ? 48 : this.isMobile ? 68 : 320;
     const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
     let buPlaced = 0;
     for (let attempt = 0; attempt < 1300 && buPlaced < bushCount; attempt++) {
@@ -2600,7 +2606,7 @@ export class TruckSimEngine {
     const leafGeo = new THREE.IcosahedronGeometry(2.6, 1);
     const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
     applyWindSwayShader(leafMat, this.windTimeUniform, this.windStrengthUniform, 0.32, 'broad', this.sunDirUniform, this.sunColorUniform);
-    const broadCount = this.isMobile ? 55 : 200;
+    const broadCount = this.isLowEndMobile ? 36 : this.isMobile ? 48 : 200;
     const leafTrunkInst = new THREE.InstancedMesh(leafTrunkGeo, trunkMat, broadCount);
     const leafCrownInst = new THREE.InstancedMesh(leafGeo, leafMat, broadCount * 3);
     let bTreePlaced = 0;
@@ -2654,7 +2660,7 @@ export class TruckSimEngine {
     const aveLeafGeo = new THREE.IcosahedronGeometry(3.2, 1);
     const aveLeafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.84 });
     applyWindSwayShader(aveLeafMat, this.windTimeUniform, this.windStrengthUniform, 0.38, 'ave', this.sunDirUniform, this.sunColorUniform);
-    const aveMax = this.isMobile ? 48 : 120;
+    const aveMax = this.isLowEndMobile ? 28 : this.isMobile ? 40 : 120;
     const aveTrunks = new THREE.InstancedMesh(aveTrunkGeo, trunkMat, aveMax);
     const aveCrowns = new THREE.InstancedMesh(aveLeafGeo, aveLeafMat, aveMax * 3);
     let aTree = 0;
@@ -5678,7 +5684,7 @@ export class TruckSimEngine {
     // Build authentic PBR + Blender-sculpted Turkish Neighborhood Bazaars (Kasap, Nalbur, Taş Fırın, Berber, Manav, Eczane)
     // + GPU-skinned citizens & Mosque Worshippers walking through courtyards into mosques!
     const maxAniso = Math.min(
-      this.isLowEndMobile ? 4 : this.isMobile ? 6 : 8,
+      this.isLowEndMobile ? 2 : this.isMobile ? 4 : 8,
       this.renderer.capabilities.getMaxAnisotropy()
     );
     this.bazaarToolkit = createNeighborhoodBazaarToolkit(maxAniso, this.isMobile);
@@ -6804,13 +6810,13 @@ export class TruckSimEngine {
     });
 
     const trafficAniso = Math.min(
-      this.isLowEndMobile ? 4 : this.isMobile ? 6 : 8,
+      this.isLowEndMobile ? 2 : this.isMobile ? 4 : 8,
       this.renderer.capabilities.getMaxAnisotropy()
     );
     this.trafficToolkit = createTrafficVehicleToolkit(this.isMobile, trafficAniso);
 
-    const carCount = this.isLowEndMobile ? 16 : this.isMobile ? 26 : 60;
-    const baseHighwayCount = 18;
+    const carCount = this.isLowEndMobile ? 12 : this.isMobile ? 16 : 60;
+    const baseHighwayCount = this.isMobile ? Math.floor(carCount * 0.55) : 18;
     for (let i = 0; i < carCount; i++) {
       const mod = i % 10;
       const isSemi = mod === 2 || mod === 7;
@@ -8029,38 +8035,54 @@ export class TruckSimEngine {
     this.callbacks.onNotice?.(`Huzurlu Makam Ezan Okunuyor (${label})`);
   }
 
-  private applyGraphicsQuality(): void {
-    const mode = this.wheelSettings.upscaleMode ?? 'quality';
-    const sharpness = this.wheelSettings.casSharpness ?? 0.44;
-    const shadowQ: ShadowQuality = this.wheelSettings.shadowQuality ?? 'ultra';
+  private computeTargetPixelRatio(): number {
+    const mode = this.wheelSettings.upscaleMode ?? 'balanced';
     const preset = getUpscalePreset(mode);
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
     const rawDpr = window.devicePixelRatio || 1;
     const isUltra = mode === 'ultra';
     const isQuality = mode === 'quality';
-    // Keep %125 (ultra) razor-sharp on phones while normal modes fly at 60fps
-    const effectiveDynScale = isUltra ? 1.0 : this.dynScale;
-    let targetPr: number;
     if (this.isSoftwareGl) {
-      targetPr = Math.min(1, preset.renderScale);
-    } else if (this.isMobile) {
-      // Direct 1:1 hardware pixel mapping for mobile screens (eliminates blur and pixelation)
-      if (isUltra) {
-        targetPr = Math.min(rawDpr, 3.0);
-      } else if (isQuality) {
-        targetPr = Math.min(rawDpr, 2.625);
-      } else if (mode === 'balanced') {
-        targetPr = Math.min(rawDpr, 2.0);
-      } else {
-        targetPr = Math.min(rawDpr, 1.65);
-      }
-    } else {
-      const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.5) : Math.min(Math.max(rawDpr, 1.25), 2.0);
-      targetPr = isUltra
-        ? Math.min(maxAllowedPr, Math.max(rawDpr, 1.5))
-        : Math.max(1.0, Math.min(maxAllowedPr, rawDpr * preset.renderScale));
+      return Math.min(1, preset.renderScale);
     }
+    if (this.isMobile) {
+      const effectiveDynScale = isUltra ? 1.0 : this.dynScale;
+      if (this.isLowEndMobile) {
+        return Math.max(0.75, Math.min(rawDpr, 1.05) * effectiveDynScale);
+      }
+      if (isUltra) {
+        return Math.min(rawDpr, 1.85);
+      }
+      if (isQuality) {
+        return Math.max(0.8, Math.min(rawDpr, 1.5) * effectiveDynScale);
+      }
+      if (mode === 'balanced') {
+        return Math.max(0.78, Math.min(rawDpr, 1.28) * effectiveDynScale);
+      }
+      return Math.max(0.75, Math.min(rawDpr, 1.05) * effectiveDynScale);
+    }
+    const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.5) : Math.min(Math.max(rawDpr, 1.25), 2.0);
+    return isUltra
+      ? Math.min(maxAllowedPr, Math.max(rawDpr, 1.5))
+      : Math.max(1.0, Math.min(maxAllowedPr, rawDpr * preset.renderScale));
+  }
+
+  private syncMobilePixelRatio(): void {
+    if (!this.isMobile || this.isSoftwareGl) return;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const targetPr = this.computeTargetPixelRatio();
+    if (Math.abs(this.renderer.getPixelRatio() - targetPr) > 0.02) {
+      this.renderer.setPixelRatio(targetPr);
+      this.renderer.setSize(w, h);
+    }
+  }
+
+  private applyGraphicsQuality(): void {
+    const sharpness = this.wheelSettings.casSharpness ?? 0.44;
+    const shadowQ: ShadowQuality = this.wheelSettings.shadowQuality ?? 'ultra';
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const targetPr = this.computeTargetPixelRatio();
     this.renderer.getSize(this.tmpSize);
     const sizeChanged =
       Math.abs(this.renderer.getPixelRatio() - targetPr) > 0.001 ||
@@ -8085,7 +8107,7 @@ export class TruckSimEngine {
       if (this.sunLight) {
         this.sunLight.castShadow = enabled;
         const mapSz = this.isMobile
-          ? 1024
+          ? 512
           : effectiveShadowQ === 'ultra'
             ? 2048
             : 1024;
@@ -9005,9 +9027,9 @@ export class TruckSimEngine {
       }
     }
 
-    // Animate 3D pedestrians & station/depot workers smoothly (hidden & skipped outside 175m on mobile)
+    // Animate 3D pedestrians & station/depot workers smoothly (hidden & skipped outside cull radius on mobile)
     const tSec = this.signalTimer;
-    const cullDist = this.isMobile ? 175 : 99999;
+    const cullDist = this.isLowEndMobile ? 95 : this.isMobile ? 125 : 99999;
     for (const npc of this.npcs) {
       const npcVisible = !this.isMobile || (Math.abs(npc.baseX - p.x) <= cullDist && Math.abs(npc.baseZ - p.z) <= cullDist);
       if (npc.root.visible !== npcVisible) npc.root.visible = npcVisible;
@@ -9542,7 +9564,7 @@ export class TruckSimEngine {
       const car = this.trafficCars[i];
       const isFarMobile =
         this.isMobile &&
-        (Math.abs(car.worldX - this.physics.x) > 340 || Math.abs(car.worldZ - this.physics.z) > 340);
+        (Math.abs(car.worldX - this.physics.x) > 240 || Math.abs(car.worldZ - this.physics.z) > 240);
       if (isFarMobile && (i + this.trafficFrameCounter) % 4 !== 0) {
         if (car.mesh.visible) car.mesh.visible = false;
         continue;
@@ -9930,6 +9952,20 @@ export class TruckSimEngine {
     if (!this.isSoftwareGl && rawDt > 0.002 && rawDt < 0.25 && this.screenState === 'playing') {
       const frameMs = rawDt * 1000;
       this.avgFrameMs = this.avgFrameMs * 0.95 + frameMs * 0.05;
+      if (this.isMobile && (this.wheelSettings.upscaleMode ?? 'balanced') !== 'ultra') {
+        this.dynScaleCooldown = Math.max(0, this.dynScaleCooldown - dt);
+        if (this.dynScaleCooldown <= 0) {
+          if (this.avgFrameMs > 28.5 && this.dynScale > 0.78) {
+            this.dynScale = Math.max(0.78, Math.round((this.dynScale - 0.1) * 100) / 100);
+            this.dynScaleCooldown = 2.8;
+            this.syncMobilePixelRatio();
+          } else if (this.avgFrameMs < 18.5 && this.dynScale < 1.0) {
+            this.dynScale = Math.min(1.0, Math.round((this.dynScale + 0.08) * 100) / 100);
+            this.dynScaleCooldown = 5.0;
+            this.syncMobilePixelRatio();
+          }
+        }
+      }
     }
 
     this.signalTimer += dt;
@@ -9981,11 +10017,12 @@ export class TruckSimEngine {
     }
 
     // Update GPU-skinned bazaar citizens, rotating barber poles & house-to-mosque prayer worshippers
-    if (this.bazaarToolkit) {
+    if (this.bazaarToolkit && (!this.isLowEndMobile || this.cullFrameCounter % 2 === 0)) {
       const prayerGatheringActive = this.ezanPlayer.isPlaying() || this.isInRealPrayerWindow;
+      const bazaarDt = this.isLowEndMobile ? Math.min(0.1, dt * 2) : dt;
       this.bazaarToolkit.update(
         this.signalTimer,
-        dt,
+        bazaarDt,
         this.physics.x,
         this.physics.z,
         prayerGatheringActive,
@@ -10436,10 +10473,10 @@ export class TruckSimEngine {
       }
     }
 
-    // On mobile refresh shadow map every 4th frame for crisp moving shadows at smooth FPS
+    // On mobile refresh shadow map every 6th frame when shadows are explicitly enabled
     if (this.isMobile && this.renderer.shadowMap.enabled) {
       this.mirrorFrameCounter++;
-      if (this.mirrorFrameCounter % 4 === 0) {
+      if (this.mirrorFrameCounter % 6 === 0) {
         this.renderer.shadowMap.needsUpdate = true;
       }
     }

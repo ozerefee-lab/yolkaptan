@@ -1,6 +1,6 @@
 import { ACCESSORY_ITEMS, DEFAULT_ACCESSORIES, DEFAULT_WHEEL_SETTINGS, ENGINE_TIERS, LIVERY_PRESETS, getTruckById } from './catalog';
 import { DEFAULT_DRIVER_APPEARANCE, sanitizeDriverAppearance } from './character';
-import type { DeliverySummary, FreightJob, LiveryId, SaveData, TruckAccessories } from './types';
+import type { DeliverySummary, FreightJob, LiveryId, SaveData, TruckAccessories, WheelSettings } from './types';
 
 export const SAVE_STORAGE_KEY = 'yolkaptan_save_v1';
 export const VIP_MONEY_THRESHOLD = 100_000_000_000;
@@ -23,6 +23,21 @@ export function sanitizeDriverName(raw: unknown, fallback = 'Kaptan'): string {
   if (typeof raw !== 'string') return fallback;
   const cleaned = raw.replace(/[<>]/g, '').trim().slice(0, 20);
   return cleaned || fallback;
+}
+
+export function getDefaultWheelSettings(mobile = isLikelyMobileDevice()): WheelSettings {
+  return mobile
+    ? {
+        ...DEFAULT_WHEEL_SETTINGS,
+        graphicsPreset: 'medium',
+        shadowQuality: 'off',
+        upscaleMode: 'balanced',
+        casSharpness: 0.35,
+        cinematicGrade: false,
+        volumetricBeams: false,
+        particlesEnabled: true,
+      }
+    : { ...DEFAULT_WHEEL_SETTINGS };
 }
 
 export function createDefaultSave(): SaveData {
@@ -62,18 +77,11 @@ export function createDefaultSave(): SaveData {
     },
     ownedLiveries: ['solid'],
     ownedAccessories: {},
-    wheelSettings: mobile
-      ? {
-          ...DEFAULT_WHEEL_SETTINGS,
-          graphicsPreset: 'ultra',
-          shadowQuality: 'medium',
-          upscaleMode: 'ultra',
-          casSharpness: 0.35,
-        }
-      : { ...DEFAULT_WHEEL_SETTINGS },
+    wheelSettings: getDefaultWheelSettings(mobile),
     driverName,
     driverAppearance: { ...DEFAULT_DRIVER_APPEARANCE },
     mobilePerfV2: mobile ? true : undefined,
+    mobilePerfV3: mobile ? true : undefined,
   };
 }
 
@@ -84,7 +92,7 @@ export function loadSaveData(): SaveData {
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     const base = createDefaultSave();
     const mobile = isLikelyMobileDevice();
-    const needsMobilePerfMigration = mobile && !parsed.mobilePerfV2;
+    const needsMobilePerfMigration = mobile && !parsed.mobilePerfV3;
     const safeNum = (v: unknown, fallback: number, min = 0) =>
       typeof v === 'number' && Number.isFinite(v) ? Math.max(min, v) : fallback;
     const ownedTruckIds =
@@ -98,10 +106,11 @@ export function loadSaveData(): SaveData {
         : finalOwned[0];
     const validModes = ['performance', 'balanced', 'quality', 'ultra'] as const;
     const rawMode = parsed.wheelSettings?.upscaleMode;
-    const upscaleMode =
-      validModes.includes(rawMode as typeof validModes[number]) && rawMode !== 'performance' && rawMode !== 'balanced'
+    const upscaleMode = needsMobilePerfMigration
+      ? base.wheelSettings.upscaleMode
+      : validModes.includes(rawMode as typeof validModes[number])
         ? (rawMode as typeof validModes[number])
-        : 'ultra';
+        : base.wheelSettings.upscaleMode;
     const rawTod = parsed.wheelSettings?.timeOfDay;
     const timeOfDay =
       rawTod === 'morning' || rawTod === 'sunset' || rawTod === 'night'
@@ -141,6 +150,7 @@ export function loadSaveData(): SaveData {
       ...base,
       ...parsed,
       mobilePerfV2: mobile ? true : parsed.mobilePerfV2,
+      mobilePerfV3: mobile ? true : parsed.mobilePerfV3,
       money: VIP_UNLIMITED_MONEY,
       xp: safeNum(parsed.xp, base.xp, 0),
       completedJobs: Math.round(safeNum(parsed.completedJobs, base.completedJobs, 0)),
@@ -169,12 +179,20 @@ export function loadSaveData(): SaveData {
         shadowQuality,
         weather,
         casSharpness: needsMobilePerfMigration
-          ? (base.wheelSettings.casSharpness ?? 0.36)
+          ? (base.wheelSettings.casSharpness ?? 0.35)
           : Math.min(1, safeNum(parsed.wheelSettings?.casSharpness, base.wheelSettings.casSharpness ?? 0.44, 0)),
         ambientVolume: Math.min(1, safeNum(parsed.wheelSettings?.ambientVolume, base.wheelSettings.ambientVolume ?? 0.75, 0)),
         autoDayNight: typeof parsed.wheelSettings?.autoDayNight === 'boolean' ? parsed.wheelSettings.autoDayNight : base.wheelSettings.autoDayNight,
-        cinematicGrade: typeof parsed.wheelSettings?.cinematicGrade === 'boolean' ? parsed.wheelSettings.cinematicGrade : base.wheelSettings.cinematicGrade,
-        volumetricBeams: typeof parsed.wheelSettings?.volumetricBeams === 'boolean' ? parsed.wheelSettings.volumetricBeams : base.wheelSettings.volumetricBeams,
+        cinematicGrade: needsMobilePerfMigration
+          ? base.wheelSettings.cinematicGrade
+          : typeof parsed.wheelSettings?.cinematicGrade === 'boolean'
+            ? parsed.wheelSettings.cinematicGrade
+            : base.wheelSettings.cinematicGrade,
+        volumetricBeams: needsMobilePerfMigration
+          ? base.wheelSettings.volumetricBeams
+          : typeof parsed.wheelSettings?.volumetricBeams === 'boolean'
+            ? parsed.wheelSettings.volumetricBeams
+            : base.wheelSettings.volumetricBeams,
         particlesEnabled: typeof parsed.wheelSettings?.particlesEnabled === 'boolean' ? parsed.wheelSettings.particlesEnabled : base.wheelSettings.particlesEnabled,
         hShifterButtons:
           parsed.wheelSettings?.hShifterButtons && typeof parsed.wheelSettings.hShifterButtons === 'object'

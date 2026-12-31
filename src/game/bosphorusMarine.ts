@@ -405,7 +405,7 @@ export function createBosphorusMarineSystem(opts: {
   ];
 
   const { straitCenter, izmirBayCenter, isMobile } = opts;
-  const maxStrait = isMobile ? 4 : straitSpecs.length;
+  const maxStrait = isMobile ? 2 : straitSpecs.length;
   const straitHeading = Math.atan2(straitCenter.nx, straitCenter.nz);
 
   for (let i = 0; i < maxStrait; i++) {

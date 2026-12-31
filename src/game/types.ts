@@ -259,6 +259,7 @@ export interface SaveData {
   driverName?: string;
   driverAppearance?: DriverAppearance;
   mobilePerfV2?: boolean;
+  mobilePerfV3?: boolean;
 }
 
 export type DriverHeadStyle = 'cap' | 'beanie' | 'hair';
