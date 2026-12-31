@@ -55,9 +55,24 @@ export function stepSuspensionPhysics(
     gearShifted: boolean;
     isBus?: boolean;
     dt: number;
-  }
+  },
+  out?: SuspensionState
 ): SuspensionState {
-  const s = prev ? { ...prev } : createDefaultSuspensionState();
+  let s: SuspensionState;
+  if (out) {
+    if (prev && prev !== out) {
+      out.heave = prev.heave;
+      out.heaveVel = prev.heaveVel;
+      out.pitch = prev.pitch;
+      out.pitchVel = prev.pitchVel;
+      out.roll = prev.roll;
+      out.rollVel = prev.rollVel;
+      out.rideHeightOffset = prev.rideHeightOffset;
+    }
+    s = out;
+  } else {
+    s = prev ? { ...prev } : createDefaultSuspensionState();
+  }
   const dt = Math.min(0.04, Math.max(0.001, opts.dt));
 
   const kMult = opts.stiffnessMode === 'comfort' ? 0.72 : opts.stiffnessMode === 'sport' ? 1.45 : 1.0;
@@ -188,10 +203,17 @@ export function stepTruckPhysics(
   effectiveHp: number,
   transmission: TransmissionMode,
   dtRaw: number,
-  offRoad: boolean
+  offRoad: boolean,
+  out?: TruckPhysicsState
 ): TruckPhysicsState {
   const dt = Math.min(0.05, Math.max(0.001, dtRaw));
-  const next = { ...state };
+  let next: TruckPhysicsState;
+  if (out) {
+    if (out !== state) Object.assign(out, state);
+    next = out;
+  } else {
+    next = { ...state };
+  }
 
   const isBus = truck.vehicleType === 'bus';
   const cargoTons = isBus ? (input.cargoWeightTons ?? 4) : state.hasTrailer ? input.cargoWeightTons ?? 16 : 0;

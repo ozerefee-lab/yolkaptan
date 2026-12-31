@@ -384,15 +384,36 @@ export interface NearestRoadInfo {
   inPlaza: boolean;
 }
 
+const ROAD_GRID_CELL = 90;
+const ROAD_SAMPLE_GRID = new Map<number, Array<{ seg: RoadSegment; sample: RoadSample }>>();
+for (let si = 0; si < ROAD_SEGMENTS.length; si++) {
+  const seg = ROAD_SEGMENTS[si];
+  for (let i = 0; i < seg.samples.length; i++) {
+    const sample = seg.samples[i];
+    const cx = Math.floor(sample.x / ROAD_GRID_CELL);
+    const cz = Math.floor(sample.z / ROAD_GRID_CELL);
+    const key = (cx + 512) * 1024 + (cz + 512);
+    let bucket = ROAD_SAMPLE_GRID.get(key);
+    if (!bucket) {
+      bucket = [];
+      ROAD_SAMPLE_GRID.set(key, bucket);
+    }
+    bucket.push({ seg, sample });
+  }
+}
+
 /** Fast nearest road/plaza query across the entire 7-province Turkey highway network */
-export function getNearestRoadInfo(x: number, z: number): NearestRoadInfo {
+export function getNearestRoadInfo(x: number, z: number, out?: NearestRoadInfo): NearestRoadInfo {
   // Check city roundabout plazas first (smooth driving in any direction inside junctions!)
-  let bestPlazaDist = Infinity;
+  let bestPlazaDistSq = Infinity;
   let bestCity: CityHub | null = null;
-  for (const city of CITY_HUBS) {
-    const d = Math.hypot(x - city.x, z - city.z);
-    if (d < city.plazaRadius && d < bestPlazaDist) {
-      bestPlazaDist = d;
+  for (let ci = 0; ci < CITY_HUBS.length; ci++) {
+    const city = CITY_HUBS[ci];
+    const dxC = x - city.x;
+    const dzC = z - city.z;
+    const dSq = dxC * dxC + dzC * dzC;
+    if (dSq < city.plazaRadius * city.plazaRadius && dSq < bestPlazaDistSq) {
+      bestPlazaDistSq = dSq;
       bestCity = city;
     }
   }
@@ -401,23 +422,46 @@ export function getNearestRoadInfo(x: number, z: number): NearestRoadInfo {
   let bestSample = ROAD_SEGMENTS[0].samples[0];
   let bestDistSq = Infinity;
 
-  for (let si = 0; si < ROAD_SEGMENTS.length; si++) {
-    const seg = ROAD_SEGMENTS[si];
-    // Fast AABB lower-bound cull
-    const dxBox = x < seg.minX ? seg.minX - x : x > seg.maxX ? x - seg.maxX : 0;
-    const dzBox = z < seg.minZ ? seg.minZ - z : z > seg.maxZ ? z - seg.maxZ : 0;
-    if (dxBox * dxBox + dzBox * dzBox >= bestDistSq) continue;
+  // Spatial grid fast-path: inspect 3x3 cells (~180m neighborhood) before falling back to full AABB scan
+  const centerCx = Math.floor(x / ROAD_GRID_CELL);
+  const centerCz = Math.floor(z / ROAD_GRID_CELL);
+  for (let cx = centerCx - 1; cx <= centerCx + 1; cx++) {
+    for (let cz = centerCz - 1; cz <= centerCz + 1; cz++) {
+      const bucket = ROAD_SAMPLE_GRID.get((cx + 512) * 1024 + (cz + 512));
+      if (!bucket) continue;
+      for (let bi = 0; bi < bucket.length; bi++) {
+        const entry = bucket[bi];
+        const dx = x - entry.sample.x;
+        const dz = z - entry.sample.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestSeg = entry.seg;
+          bestSample = entry.sample;
+        }
+      }
+    }
+  }
 
-    const arr = seg.samples;
-    for (let i = 0; i < arr.length; i++) {
-      const s = arr[i];
-      const dx = x - s.x;
-      const dz = z - s.z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 < bestDistSq) {
-        bestDistSq = d2;
-        bestSeg = seg;
-        bestSample = s;
+  // Fallback only if far off-road (> 90m from any road sample)
+  if (bestDistSq > 8100) {
+    for (let si = 0; si < ROAD_SEGMENTS.length; si++) {
+      const seg = ROAD_SEGMENTS[si];
+      const dxBox = x < seg.minX ? seg.minX - x : x > seg.maxX ? x - seg.maxX : 0;
+      const dzBox = z < seg.minZ ? seg.minZ - z : z > seg.maxZ ? z - seg.maxZ : 0;
+      if (dxBox * dxBox + dzBox * dzBox >= bestDistSq) continue;
+
+      const arr = seg.samples;
+      for (let i = 0; i < arr.length; i++) {
+        const s = arr[i];
+        const dx = x - s.x;
+        const dz = z - s.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestSeg = seg;
+          bestSample = s;
+        }
       }
     }
   }
@@ -426,13 +470,24 @@ export function getNearestRoadInfo(x: number, z: number): NearestRoadInfo {
   const dz = z - bestSample.z;
   const signedOffset = dx * bestSample.nx + dz * bestSample.nz;
   const roadDist = Math.sqrt(bestDistSq);
+  const finalDist = bestCity ? Math.min(roadDist, 0) : roadDist;
+  const inPlaza = bestCity !== null;
+
+  if (out) {
+    out.sample = bestSample;
+    out.segment = bestSeg;
+    out.distance = finalDist;
+    out.signedOffset = signedOffset;
+    out.inPlaza = inPlaza;
+    return out;
+  }
 
   return {
     sample: bestSample,
     segment: bestSeg,
-    distance: bestCity ? Math.min(roadDist, 0) : roadDist,
+    distance: finalDist,
     signedOffset,
-    inPlaza: !!bestCity,
+    inPlaza,
   };
 }
 

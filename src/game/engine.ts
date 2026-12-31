@@ -160,6 +160,7 @@ import {
   isOnBosphorusBridge,
   isOnDepotApron,
   LANE_OFFSET,
+  type NearestRoadInfo,
   registerFlatTerrainZone,
   ROAD_HALF_WIDTH,
   ROAD_SEGMENTS,
@@ -486,6 +487,52 @@ export class TruckSimEngine {
   private autoExposureGain = 1.0;
   private readonly _sunProjTmp = new THREE.Vector3();
   private readonly _camFwdTmp = new THREE.Vector3();
+  private readonly _frustum = new THREE.Frustum();
+  private readonly _projScreenMatrix = new THREE.Matrix4();
+  private readonly _cullSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+  private readonly _colliderVisited = new Set<number>();
+  private readonly _collisionResOut = { x: 0, z: 0, hit: false, nx: 0, nz: 0 };
+  private readonly _roadInfoOut: NearestRoadInfo = {
+    sample: ROAD_SEGMENTS[0].samples[0],
+    segment: ROAD_SEGMENTS[0],
+    distance: 0,
+    signedOffset: 0,
+    inPlaza: false,
+  };
+  private readonly _pedRoadInfoOut: NearestRoadInfo = {
+    sample: ROAD_SEGMENTS[0].samples[0],
+    segment: ROAD_SEGMENTS[0],
+    distance: 0,
+    signedOffset: 0,
+    inPlaza: false,
+  };
+  private readonly _bridgeRoadInfoOut: NearestRoadInfo = {
+    sample: ROAD_SEGMENTS[0].samples[0],
+    segment: ROAD_SEGMENTS[0],
+    distance: 0,
+    signedOffset: 0,
+    inPlaza: false,
+  };
+  private readonly _soapDummy = new THREE.Object3D();
+  private readonly _soapBaseColor = new THREE.Color();
+  private readonly _soapFoamColor = new THREE.Color(0xf2f9ff);
+  private readonly _soapDustColor = new THREE.Color('#8a7254');
+  private loopDt = 0.016;
+  private activeCrashParticleCount = 0;
+  private trafficCarsBySegment = new Map<string, TrafficCar[]>();
+  private washFoamInst: THREE.InstancedMesh | null = null;
+  private washFoamParticles: Array<{
+    lx: number;
+    ly: number;
+    lz: number;
+    scale: number;
+    phase: number;
+    dripSpeed: number;
+  }> = [];
+  private washAnimActive = false;
+  private washAnimProgress = 0;
+  private washStartDirt = 0;
+  private washZoneCooldown = false;
   private emissiveWindowMats: THREE.MeshStandardMaterial[] = [];
   private emissiveLampMats: THREE.MeshStandardMaterial[] = [];
   private emissiveBeaconMats: THREE.MeshStandardMaterial[] = [];
@@ -534,7 +581,7 @@ export class TruckSimEngine {
   private schoolPositions: Array<{ x: number; z: number }> = [];
   private schoolFlags: THREE.Mesh[] = [];
   private landmarkFootprints: Array<{ x: number; z: number; r: number }> = [];
-  private mobileCullGroups: Array<{ obj: THREE.Object3D; x: number; z: number; maxDistSq: number }> = [];
+  private mobileCullGroups: Array<{ obj: THREE.Object3D; x: number; z: number; maxDistSq: number; cullRadius: number }> = [];
   private cullFrameCounter = 0;
   private trafficFrameCounter = 0;
   private titleLastRenderMs = 0;
@@ -628,8 +675,16 @@ export class TruckSimEngine {
   private suspensionSettings: SuspensionSettings = { height: 'normal', stiffness: 'balanced' };
   private suspension: SuspensionState = createDefaultSuspensionState();
   private staticColliders: StaticCollider[] = [];
-  private staticColliderGrid = new Map<string, number[]>();
-  private washRollers: THREE.Object3D[] = [];
+  private staticColliderGrid = new Map<number, number[]>();
+  private washRollers: Array<{
+    root: THREE.Group;
+    bones: THREE.Bone[];
+    axis: 'x' | 'y';
+    stationX: number;
+    stationZ: number;
+    phase: number;
+    spinAngle: number;
+  }> = [];
   private npcs: NpcPerson[] = [];
   private pedestrianWalkways: PedestrianWalkway[] = [];
   private onFoot = false;
@@ -1072,7 +1127,7 @@ export class TruckSimEngine {
     const cz1 = Math.floor(maxZ / STATIC_COLLIDER_CELL);
     for (let cx = cx0; cx <= cx1; cx++) {
       for (let cz = cz0; cz <= cz1; cz++) {
-        const key = `${cx},${cz}`;
+        const key = (cx + 512) * 1024 + (cz + 512);
         let list = this.staticColliderGrid.get(key);
         if (!list) {
           list = [];
@@ -1130,11 +1185,12 @@ export class TruckSimEngine {
     let hit = false;
     let hitNx = 0;
     let hitNz = 0;
-    const checked = new Set<number>();
+    const checked = this._colliderVisited;
+    checked.clear();
 
     for (let cx = cx0; cx <= cx1; cx++) {
       for (let cz = cz0; cz <= cz1; cz++) {
-        const bucket = this.staticColliderGrid.get(`${cx},${cz}`);
+        const bucket = this.staticColliderGrid.get((cx + 512) * 1024 + (cz + 512));
         if (!bucket) continue;
         for (let bi = 0; bi < bucket.length; bi++) {
           const idx = bucket[bi];
@@ -1196,7 +1252,13 @@ export class TruckSimEngine {
         }
       }
     }
-    return { x, z, hit, nx: hitNx, nz: hitNz };
+    const resOut = this._collisionResOut;
+    resOut.x = x;
+    resOut.z = z;
+    resOut.hit = hit;
+    resOut.nx = hitNx;
+    resOut.nz = hitNz;
+    return resOut;
   }
 
   private mergeStaticGroupByMaterial(group: THREE.Group, skipSet?: Set<THREE.Object3D>): void {
@@ -1212,6 +1274,7 @@ export class TruckSimEngine {
       if (skipSet?.has(obj)) return;
       if (!obj.visible) return;
       if ((obj as THREE.InstancedMesh).isInstancedMesh) return;
+      if ((obj as THREE.SkinnedMesh).isSkinnedMesh) return;
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh) {
         if (!Array.isArray(mesh.material) && mesh.geometry && mesh.geometry.attributes.position) {
@@ -1277,7 +1340,13 @@ export class TruckSimEngine {
     }
   }
 
-  private registerMobileCullGroup(obj: THREE.Object3D, x: number, z: number, maxDistM: number): void {
+  private registerMobileCullGroup(
+    obj: THREE.Object3D,
+    x: number,
+    z: number,
+    maxDistM: number,
+    cullRadius = 60
+  ): void {
     if (!this.isMobile) return;
     const effectiveDist = this.isLowEndMobile
       ? Math.min(maxDistM, 230)
@@ -1287,19 +1356,32 @@ export class TruckSimEngine {
       x,
       z,
       maxDistSq: effectiveDist * effectiveDist,
+      cullRadius,
     });
   }
 
   private updateMobileCulling(force = false): void {
     if (!this.isMobile || this.mobileCullGroups.length === 0) return;
     if (!force && ++this.cullFrameCounter % 3 !== 0) return;
+    this.camera.updateMatrixWorld();
+    this._projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
     const px = this.physics.x;
     const pz = this.physics.z;
     for (let i = 0; i < this.mobileCullGroups.length; i++) {
       const entry = this.mobileCullGroups[i];
       const dx = entry.x - px;
       const dz = entry.z - pz;
-      const shouldShow = dx * dx + dz * dz <= entry.maxDistSq;
+      const dSq = dx * dx + dz * dz;
+      let shouldShow = dSq <= entry.maxDistSq;
+      if (shouldShow) {
+        const nearKeep = entry.cullRadius + 45;
+        if (dSq > nearKeep * nearKeep) {
+          this._cullSphere.center.set(entry.x, 8, entry.z);
+          this._cullSphere.radius = entry.cullRadius;
+          shouldShow = this._frustum.intersectsSphere(this._cullSphere);
+        }
+      }
       if (entry.obj.visible !== shouldShow) {
         entry.obj.visible = shouldShow;
       }
@@ -1319,7 +1401,7 @@ export class TruckSimEngine {
   private getRoadSurfaceY(x: number, z: number): number {
     // Fast AABB pre-check around the Bosphorus Bridge corridor
     if (x < -275 || x > -65 || z < -545 || z > -430) return 0.08;
-    const info = getNearestRoadInfo(x, z);
+    const info = getNearestRoadInfo(x, z, this._bridgeRoadInfoOut);
     if (info.segment.id !== BOSPHORUS_SEGMENT_ID || info.distance > ROAD_HALF_WIDTH + 4.5) {
       return 0.08;
     }
@@ -1330,7 +1412,7 @@ export class TruckSimEngine {
   }
 
   private getGroundYForPedestrian(x: number, z: number): number {
-    const ri = getNearestRoadInfo(x, z);
+    const ri = getNearestRoadInfo(x, z, this._pedRoadInfoOut);
     const terrainY = getTerrainHeight(x, z);
     if (ri.distance < ROAD_HALF_WIDTH + 1.8) {
       return Math.max(this.getRoadSurfaceY(x, z), terrainY);
@@ -1750,6 +1832,9 @@ export class TruckSimEngine {
     const lastPolePos: Record<string, { x: number; y: number; z: number } | null> = {};
 
     const dummy = new THREE.Object3D();
+    const studCenterColor = new THREE.Color(0xfbbf24);
+    const studSideColor = new THREE.Color(0xe0f2fe);
+    const roadGeos: THREE.BufferGeometry[] = [];
     let pIdx = 0;
     let rIdx = 0;
     let lIdx = 0;
@@ -1878,14 +1963,12 @@ export class TruckSimEngine {
           const studStride = this.isMobile ? 5 : 3;
           if (i % studStride === 0 && stIdx + 2 < maxStuds && !isOnTunnelSegment(seg.id, s.t, 0.005)) {
             const studY = deckY + 0.035;
-            const cColor = new THREE.Color(0xfbbf24);
-            const wColor = new THREE.Color(0xe0f2fe);
             dummy.position.set(s.x, studY, s.z);
             dummy.rotation.set(0, s.heading, 0);
             dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
             studInst.setMatrixAt(stIdx, dummy.matrix);
-            studInst.setColorAt(stIdx, cColor);
+            studInst.setColorAt(stIdx, studCenterColor);
             stIdx++;
 
             [-1, 1].forEach((side) => {
@@ -1898,7 +1981,7 @@ export class TruckSimEngine {
                 dummy.rotation.set(0, s.heading, 0);
                 dummy.updateMatrix();
                 studInst.setMatrixAt(stIdx, dummy.matrix);
-                studInst.setColorAt(stIdx, wColor);
+                studInst.setColorAt(stIdx, studSideColor);
                 stIdx++;
               }
             });
@@ -1911,9 +1994,23 @@ export class TruckSimEngine {
       roadGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
       roadGeo.setIndex(indices);
       roadGeo.computeVertexNormals();
-      const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+      roadGeos.push(roadGeo);
+    }
+
+    const mergedRoadGeo = mergeGeometries(roadGeos, false);
+    if (mergedRoadGeo) {
+      for (const rg of roadGeos) rg.dispose();
+      mergedRoadGeo.computeBoundingSphere();
+      mergedRoadGeo.computeBoundingBox();
+      const roadMesh = new THREE.Mesh(mergedRoadGeo, roadMat);
       roadMesh.receiveShadow = true;
       this.scene.add(roadMesh);
+    } else {
+      for (const rg of roadGeos) {
+        const roadMesh = new THREE.Mesh(rg, roadMat);
+        roadMesh.receiveShadow = true;
+        this.scene.add(roadMesh);
+      }
     }
 
     postInst.count = pIdx;
@@ -2215,6 +2312,7 @@ export class TruckSimEngine {
       depthWrite: false,
     });
 
+    const depotApronsGroup = new THREE.Group();
     CITY_HUBS.forEach((city, cityIdx) => {
       const out = getOutgoingSegmentFromCity(city.id);
       const s = getSegmentSampleAtT(out.segment.id, out.dir === 1 ? 0.1 : 0.9);
@@ -2224,7 +2322,7 @@ export class TruckSimEngine {
       apron.position.set(city.bayPos.x, 0.022, city.bayPos.z);
       apron.rotation.y = city.bayPos.heading;
       apron.receiveShadow = true;
-      this.scene.add(apron);
+      depotApronsGroup.add(apron);
 
       // Corrugated logistic warehouse + office annex
       const building = new THREE.Group();
@@ -2357,6 +2455,8 @@ export class TruckSimEngine {
       this.scene.add(gantry);
       this.registerMobileCullGroup(gantry, s.x, s.z, 500);
     });
+    this.mergeStaticGroupByMaterial(depotApronsGroup);
+    this.scene.add(depotApronsGroup);
 
     // Roadside Turkish white-and-red reflector bollards along highway corridors
     const bollardCount = Math.floor(allSegSamples / 3) * 2;
@@ -2853,6 +2953,7 @@ export class TruckSimEngine {
     ];
 
     const apronMat = new THREE.MeshStandardMaterial({ color: 0x3b424e, roughness: 0.85 });
+    const bayPadsGroup = new THREE.Group();
 
     for (const wp of roadShoulderPlacements) {
       const s = getSegmentSampleAtT(wp.segmentId, wp.t);
@@ -2865,10 +2966,12 @@ export class TruckSimEngine {
       bayPad.position.set(x, -0.62, z);
       bayPad.rotation.y = s.heading;
       bayPad.receiveShadow = true;
-      this.scene.add(bayPad);
+      bayPadsGroup.add(bayPad);
 
       this.addWorldParkedVehicle(wp.id, wp.truckId, wp.paintHex, 0, x, z, s.heading, false);
     }
+    this.mergeStaticGroupByMaterial(bayPadsGroup);
+    this.scene.add(bayPadsGroup);
     this.rebuildTerrainHeights();
   }
 
@@ -3141,6 +3244,7 @@ export class TruckSimEngine {
     // 1c. Build rich multi-part architectural skylines around EVERY ONE of the 7 Turkish provinces (strict zero-overlap!)
     let bSeed = 1;
     for (const city of CITY_HUBS) {
+      const cityBuildingsGroup = new THREE.Group();
       const count = city.id === 'istanbul' || city.id === 'ankara' || city.id === 'izmir' ? 18 : 10;
       for (let i = 0; i < count; i++) {
         bSeed++;
@@ -3284,11 +3388,12 @@ export class TruckSimEngine {
           bg.add(tank);
         }
 
-        this.mergeStaticGroupByMaterial(bg);
-        this.scene.add(bg);
-        this.registerMobileCullGroup(bg, bx, bz, 620);
+        cityBuildingsGroup.add(bg);
         this.addStaticBoxCollider(bx, bz, w * 0.5 + 0.65, d * 0.5 + 0.65, bg.rotation.y);
       }
+      this.mergeStaticGroupByMaterial(cityBuildingsGroup);
+      this.scene.add(cityBuildingsGroup);
+      this.registerMobileCullGroup(cityBuildingsGroup, city.x, city.z, 680, 220);
     }
 
     // İzmir Aegean Sea Bay & Bosphorus Strait water planes with procedural wave ripples
@@ -3947,10 +4052,156 @@ export class TruckSimEngine {
     // 3. Automated Glass-and-Steel Truck Wash Tunnels (TIR & DORSE YIKAMA)
     const washSignMat = new THREE.MeshBasicMaterial({ map: createYolpetWashTexture(maxAniso) });
     const washArchMat = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.28, metalness: 0.36 });
-    const washBrushMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.82 });
-    const washBrushStripeMat = new THREE.MeshStandardMaterial({ color: 0xe0f2fe, roughness: 0.72 });
+    const washBrushSkinnedMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.06,
+      vertexColors: true,
+    });
     const washGlowMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.48, side: THREE.DoubleSide });
     const washArrowMat = new THREE.MeshBasicMaterial({ color: 0x4ade80, side: THREE.DoubleSide });
+
+    // Pooled 3D bubbly white soap foam & bubbles around the truck during wash cycle (zero runtime allocations)
+    const foamGeo = new THREE.IcosahedronGeometry(0.45, 1);
+    const foamMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fcff,
+      emissive: 0xdbeafe,
+      emissiveIntensity: 0.18,
+      roughness: 0.32,
+      metalness: 0.02,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const foamCount = this.isMobile ? 42 : 64;
+    const washFoamInst = new THREE.InstancedMesh(foamGeo, foamMat, foamCount);
+    washFoamInst.frustumCulled = false;
+    washFoamInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    washFoamInst.visible = false;
+    this.washFoamParticles = [];
+    for (let fi = 0; fi < foamCount; fi++) {
+      const sideSign = fi % 2 === 0 ? 1 : -1;
+      const zone = fi % 5;
+      const lx =
+        zone === 0
+          ? sideSign * (1.28 + (fi % 3) * 0.14)
+          : zone === 1
+            ? ((fi % 7) - 3) * 0.36
+            : sideSign * (1.1 + (fi % 4) * 0.12);
+      const ly =
+        zone === 1
+          ? 3.45 + (fi % 3) * 0.25
+          : 0.85 + ((fi * 0.43) % 2.55);
+      const lz = 3.6 - ((fi * 0.67) % 8.4);
+      this.washFoamParticles.push({
+        lx,
+        ly,
+        lz,
+        scale: 0.55 + (fi % 5) * 0.18,
+        phase: fi * 0.73,
+        dripSpeed: 0.45 + (fi % 4) * 0.18,
+      });
+      this._soapDummy.position.set(0, -50, 0);
+      this._soapDummy.scale.setScalar(0.001);
+      this._soapDummy.updateMatrix();
+      washFoamInst.setMatrixAt(fi, this._soapDummy.matrix);
+    }
+    washFoamInst.instanceMatrix.needsUpdate = true;
+    this.washFoamInst = washFoamInst;
+    this.scene.add(washFoamInst);
+
+    const createSkeletalWashRoller = (radius: number, height: number, axis: 'x' | 'y', phaseSeed: number): {
+      root: THREE.Group;
+      bones: THREE.Bone[];
+    } => {
+      const root = new THREE.Group();
+      const radialSegs = this.isLowEndMobile ? 16 : 24;
+      const heightSegs = 16;
+      const geo = new THREE.CylinderGeometry(radius, radius, height, radialSegs, heightSegs, false);
+      const posAttr = geo.attributes.position as THREE.BufferAttribute;
+      const vCount = posAttr.count;
+      const colors = new Float32Array(vCount * 3);
+      const skinIndices = new Float32Array(vCount * 4);
+      const skinWeights = new Float32Array(vCount * 4);
+      const cMainA = new THREE.Color(0x10b981); // emerald-cyan bristle fin
+      const cMainB = new THREE.Color(0x06b6d4); // bright cyan bristle fin
+      const cBand = new THREE.Color(0xfde047);  // warm yellow foam band
+      const tmpCol = new THREE.Color();
+
+      for (let vi = 0; vi < vCount; vi++) {
+        const vx = posAttr.getX(vi);
+        const vy = posAttr.getY(vi);
+        const vz = posAttr.getZ(vi);
+        const rXZ = Math.hypot(vx, vz);
+        const theta = Math.atan2(vx, vz);
+        const ny = (vy + height * 0.5) / height;
+
+        // Protruding helical bristle fins + 3 raised foam collar bands so rotation is unmistakably crisp
+        const isBand = Math.abs(vy) < height * 0.055 || Math.abs(Math.abs(vy) - height * 0.28) < height * 0.052;
+        if (rXZ > 0.05) {
+          const helixFlute = Math.sin(theta * 10 + vy * 1.45);
+          const finScale = 1.0 + helixFlute * 0.14 + (isBand ? 0.095 : 0);
+          posAttr.setX(vi, vx * finScale);
+          posAttr.setZ(vi, vz * finScale);
+        }
+
+        if (isBand) {
+          tmpCol.copy(cBand);
+        } else {
+          const stripeWave = Math.sin(theta * 5 + vy * 1.45);
+          tmpCol.copy(stripeWave >= 0 ? cMainA : cMainB);
+        }
+        colors[vi * 3] = tmpCol.r;
+        colors[vi * 3 + 1] = tmpCol.g;
+        colors[vi * 3 + 2] = tmpCol.b;
+
+        const bt = Math.max(0, Math.min(3.999, ny * 4));
+        const b0Idx = Math.floor(bt);
+        const b1Idx = b0Idx + 1;
+        const w1 = bt - b0Idx;
+        const w0 = 1 - w1;
+        skinIndices[vi * 4] = b0Idx;
+        skinIndices[vi * 4 + 1] = b1Idx;
+        skinWeights[vi * 4] = w0;
+        skinWeights[vi * 4 + 1] = w1;
+      }
+
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geo.setAttribute('skinIndex', new THREE.Float32BufferAttribute(skinIndices, 4));
+      geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+      geo.computeVertexNormals();
+
+      const skinnedMesh = new THREE.SkinnedMesh(geo, washBrushSkinnedMat);
+      skinnedMesh.frustumCulled = false;
+
+      const bones: THREE.Bone[] = [];
+      const segLen = height / 4;
+      const b0 = new THREE.Bone();
+      b0.position.set(0, -height * 0.5, 0);
+      skinnedMesh.add(b0);
+      bones.push(b0);
+      let prevBone = b0;
+      for (let bi = 1; bi < 5; bi++) {
+        const b = new THREE.Bone();
+        b.position.set(0, segLen, 0);
+        prevBone.add(b);
+        bones.push(b);
+        prevBone = b;
+      }
+
+      const skeleton = new THREE.Skeleton(bones);
+      skinnedMesh.bind(skeleton);
+
+      if (axis === 'x') {
+        const orient = new THREE.Group();
+        orient.rotation.z = Math.PI / 2;
+        orient.add(skinnedMesh);
+        root.add(orient);
+      } else {
+        root.add(skinnedMesh);
+      }
+      root.userData.phaseSeed = phaseSeed;
+      return { root, bones };
+    };
     const wetPadMat = this.isMobile
       ? new THREE.MeshStandardMaterial({
           color: 0x0e7490,
@@ -4042,36 +4293,38 @@ export class TruckSimEngine {
         wg.add(ledBar);
       });
 
-      // Twin tall spinning vertical cyan/foam brush rollers pushed wide (±3.5m) for effortless drive-in
-      [-3.5, 3.5].forEach((bx) => {
-        const brushGroup = new THREE.Group();
+      const stationSkipSet = new Set<THREE.Object3D>();
+      // Twin tall spinning vertical skeletal bristle rollers pushed wide (±3.5m) for effortless drive-in
+      [-3.5, 3.5].forEach((bx, rIdx) => {
+        const { root: brushGroup, bones } = createSkeletalWashRoller(0.86, 4.9, 'y', rIdx * 1.4);
         brushGroup.position.set(bx, 2.65, 0.4);
-        const core = new THREE.Mesh(new THREE.CylinderGeometry(0.84, 0.84, 4.9, 14), washBrushMat);
-        brushGroup.add(core);
-        [-1.4, 0, 1.4].forEach((ry) => {
-          const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 0.34, 14), washBrushStripeMat);
-          ring.position.y = ry;
-          brushGroup.add(ring);
-        });
         wg.add(brushGroup);
-        this.washRollers.push(brushGroup);
+        stationSkipSet.add(brushGroup);
+        this.washRollers.push({
+          root: brushGroup,
+          bones,
+          axis: 'y',
+          stationX: st.pos.x,
+          stationZ: st.pos.z,
+          phase: rIdx * 1.6,
+          spinAngle: rIdx * 1.1,
+        });
       });
 
-      // Horizontal overhead foam brush gantry roller raised cleanly above 4.12m double-deckers
-      const topBrush = new THREE.Group();
+      // Horizontal overhead skeletal foam brush gantry roller raised cleanly above 4.12m double-deckers
+      const { root: topBrush, bones: topBones } = createSkeletalWashRoller(0.6, 5.4, 'x', 3.1);
       topBrush.position.set(0, 4.95, -1.8);
-      topBrush.userData.axis = 'x';
-      const topCore = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 5.4, 14), washBrushMat);
-      topCore.rotation.z = Math.PI / 2;
-      topBrush.add(topCore);
-      [-1.6, 0, 1.6].forEach((rx) => {
-        const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.64, 0.32, 14), washBrushStripeMat);
-        ring.rotation.z = Math.PI / 2;
-        ring.position.x = rx;
-        topBrush.add(ring);
-      });
       wg.add(topBrush);
-      this.washRollers.push(topBrush);
+      stationSkipSet.add(topBrush);
+      this.washRollers.push({
+        root: topBrush,
+        bones: topBones,
+        axis: 'x',
+        stationX: st.pos.x,
+        stationZ: st.pos.z,
+        phase: 3.1,
+        spinAngle: 0.5,
+      });
 
       // Glass Operator Control Booth tucked clear on outer right shoulder
       const booth = new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.9, 2.9), steelMat);
@@ -4084,7 +4337,7 @@ export class TruckSimEngine {
       bLight.position.set(7.6, 3.15, 5.2);
       wg.add(bLight);
 
-      this.mergeStaticGroupByMaterial(wg, new Set<THREE.Object3D>(this.washRollers));
+      this.mergeStaticGroupByMaterial(wg, stationSkipSet);
       this.scene.add(wg);
       this.registerMobileCullGroup(wg, st.pos.x, st.pos.z, 460);
 
@@ -5762,6 +6015,30 @@ export class TruckSimEngine {
     const hubMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.3 });
     const bladeGeo = new THREE.BoxGeometry(0.95, 19.5, 0.32);
 
+    // Pre-build 1 merged rotor blade+nose geometry (4 -> 1 draw call per spinning turbine)
+    const rotorParts: THREE.BufferGeometry[] = [];
+    const noseSrc = new THREE.ConeGeometry(1.15, 2.8, 12);
+    noseSrc.rotateX(Math.PI / 2);
+    noseSrc.translate(0, 0, 0.9);
+    rotorParts.push(noseSrc);
+    const bladeMat4 = new THREE.Matrix4();
+    const bladeArmMat4 = new THREE.Matrix4();
+    const bladeLocalMat4 = new THREE.Matrix4();
+    const bladeQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.16, 0));
+    bladeLocalMat4.compose(new THREE.Vector3(0, 9.8, 0), bladeQuat, new THREE.Vector3(1, 1, 1));
+    for (let b = 0; b < 3; b++) {
+      const bPart = bladeGeo.clone();
+      bladeArmMat4.makeRotationZ((b / 3) * Math.PI * 2);
+      bladeMat4.multiplyMatrices(bladeArmMat4, bladeLocalMat4);
+      bPart.applyMatrix4(bladeMat4);
+      rotorParts.push(bPart);
+    }
+    const mergedRotorGeo = mergeGeometries(rotorParts, false);
+    for (const rp of rotorParts) rp.dispose();
+    bladeGeo.dispose();
+
+    const windStaticGroup = new THREE.Group();
+
     // 14 iconic giant wind turbines (Rüzgar Gülleri) along rolling Turkish hills (inspired by ETS2 reference photo!)
     const placements: Array<[number, number]> = [
       [-640, -680], [-520, -700], [-360, -660], // Tekirdağ / Thrace ridge
@@ -5775,39 +6052,40 @@ export class TruckSimEngine {
       if (getNearestRoadInfo(tx, tz).distance < ROAD_HALF_WIDTH + 32) return;
       if (this.landmarkFootprints.some((fp) => Math.hypot(tx - fp.x, tz - fp.z) < fp.r + 24)) return;
       const ty = sampleMinTerrainY(tx, tz, 12) - 1.6;
-      const g = new THREE.Group();
-      g.position.set(tx, ty, tz);
-      g.rotation.y = 0.55 + (i % 5) * 0.22;
+      const rotY = 0.55 + (i % 5) * 0.22;
 
+      const staticG = new THREE.Group();
+      staticG.position.set(tx, ty, tz);
+      staticG.rotation.y = rotY;
       const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 2.25, 48, 12), towerMat);
       tower.position.y = 22.5;
-      g.add(tower);
-
+      staticG.add(tower);
       const nacelle = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.8, 6.2), hubMat);
       nacelle.position.set(0, 46.5, 0.8);
-      g.add(nacelle);
+      staticG.add(nacelle);
+      windStaticGroup.add(staticG);
 
+      const rotorHost = new THREE.Group();
+      rotorHost.position.set(tx, ty, tz);
+      rotorHost.rotation.y = rotY;
       const rotor = new THREE.Group();
       rotor.position.set(0, 46.5, 4.1);
-      const nose = new THREE.Mesh(new THREE.ConeGeometry(1.15, 2.8, 12), hubMat);
-      nose.rotation.x = Math.PI / 2;
-      nose.position.z = 0.9;
-      rotor.add(nose);
-
-      for (let b = 0; b < 3; b++) {
-        const arm = new THREE.Group();
-        arm.rotation.z = (b / 3) * Math.PI * 2;
-        const blade = new THREE.Mesh(bladeGeo, towerMat);
-        blade.position.y = 9.8;
-        blade.rotation.y = 0.16;
-        arm.add(blade);
-        rotor.add(arm);
+      if (mergedRotorGeo) {
+        rotor.add(new THREE.Mesh(mergedRotorGeo, towerMat));
+      } else {
+        const nose = new THREE.Mesh(new THREE.ConeGeometry(1.15, 2.8, 12), hubMat);
+        nose.rotation.x = Math.PI / 2;
+        nose.position.z = 0.9;
+        rotor.add(nose);
       }
-      g.add(rotor);
-      this.scene.add(g);
-      this.registerMobileCullGroup(g, tx, tz, 650);
+      rotorHost.add(rotor);
+      this.scene.add(rotorHost);
+      this.registerMobileCullGroup(rotorHost, tx, tz, 650, 35);
       this.windTurbineRotors.push({ pivot: rotor, speed: 0.72 + (i % 4) * 0.14, phase: i * 1.1 });
     });
+
+    this.mergeStaticGroupByMaterial(windStaticGroup);
+    this.scene.add(windStaticGroup);
   }
 
   private buildKahvehanes(maxAniso: number): void {
@@ -6971,6 +7249,15 @@ export class TruckSimEngine {
         dented: false,
       });
     }
+    this.trafficCarsBySegment.clear();
+    for (const tc of this.trafficCars) {
+      let bucket = this.trafficCarsBySegment.get(tc.segmentId);
+      if (!bucket) {
+        bucket = [];
+        this.trafficCarsBySegment.set(tc.segmentId, bucket);
+      }
+      bucket.push(tc);
+    }
   }
 
   private applyAtmosphereAndFog(): void {
@@ -7896,7 +8183,7 @@ export class TruckSimEngine {
     }
 
     // Keep feet planted cleanly on roads, plazas, and rolling hills
-    const roadInfo = getNearestRoadInfo(this.driverX, this.driverZ);
+    const roadInfo = getNearestRoadInfo(this.driverX, this.driverZ, this._roadInfoOut);
     const onFlat =
       roadInfo.distance < ROAD_HALF_WIDTH + 4 || roadInfo.inPlaza || isOnDepotApron(this.driverX, this.driverZ);
     const roadY = this.getRoadSurfaceY(this.driverX, this.driverZ);
@@ -8045,18 +8332,15 @@ export class TruckSimEngine {
     }
     if (this.isMobile) {
       if (this.isLowEndMobile) {
-        return Math.min(rawDpr, Math.max(1.15, rawDpr * 0.55));
+        return Math.min(rawDpr, 1.15);
       }
-      if (isUltra) {
-        return Math.min(rawDpr, 2.6);
-      }
-      if (isQuality) {
-        return Math.min(rawDpr, Math.max(1.9, rawDpr * 0.85));
+      if (isUltra || isQuality) {
+        return Math.min(rawDpr, 1.5);
       }
       if (mode === 'balanced') {
-        return Math.min(rawDpr, Math.max(1.65, rawDpr * 0.74));
+        return Math.min(rawDpr, 1.38);
       }
-      return Math.min(rawDpr, Math.max(1.4, rawDpr * 0.62));
+      return Math.min(rawDpr, 1.25);
     }
     const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.5) : Math.min(Math.max(rawDpr, 1.25), 2.0);
     return isUltra
@@ -8266,11 +8550,19 @@ export class TruckSimEngine {
     this.audio.playFuelPumpChime();
   }
 
-  public completeWash(): void {
+  private startWashCycle(playSound = true): void {
+    this.washStartDirt = this.dirtPercent;
+    this.washAnimActive = true;
+    this.washAnimProgress = 0;
     this.dirtPercent = 0;
     this.lastAppliedDirtInt = 0;
-    this.truckRig.applyDirt(0, this.currentPaintHex, this.currentLivery);
-    this.audio.playWashCycleSound();
+    if (playSound) {
+      this.audio.playWashCycleSound();
+    }
+  }
+
+  public completeWash(): void {
+    this.startWashCycle(true);
   }
 
   public getNearStationInfo(): NearStationInfo | null {
@@ -8991,23 +9283,128 @@ export class TruckSimEngine {
       this.waterNormalTex.offset.set((this.signalTimer * 0.016) % 1, (this.signalTimer * 0.01) % 1);
     }
 
-    // Rotate car wash brush rollers smoothly (culled if wash station hidden on mobile)
-    if (animateAmbientBg) {
-      for (const r of this.washRollers) {
-        if (this.isMobile && r.parent && !r.parent.visible) continue;
-        if (r.userData.axis === 'x') {
-          r.rotation.x += 0.075;
-        } else {
-          r.rotation.y += 0.08;
-        }
+    // Check wash tunnel proximity for automatic soapy->clean wash cycle + skeletal brush animation
+    let minWashDistSq = Infinity;
+    for (let wi = 0; wi < WASH_STATIONS.length; wi++) {
+      const ws = WASH_STATIONS[wi];
+      const dxW = p.x - ws.pos.x;
+      const dzW = p.z - ws.pos.z;
+      const d2W = dxW * dxW + dzW * dzW;
+      if (d2W < minWashDistSq) minWashDistSq = d2W;
+    }
+    if (this.screenState === 'playing' && !this.onFoot && minWashDistSq < 7.5 * 7.5) {
+      if (!this.washZoneCooldown && !this.washAnimActive) {
+        this.washZoneCooldown = true;
+        this.startWashCycle(true);
+      }
+    } else if (minWashDistSq > 17 * 17) {
+      this.washZoneCooldown = false;
+    }
+
+    // Spin & bend skeletal car wash brush rollers smoothly using their 5-bone Skeleton
+    const isNearAnyWash = minWashDistSq < 15 * 15;
+    const washBoost = this.washAnimActive || isNearAnyWash;
+    for (let ri = 0; ri < this.washRollers.length; ri++) {
+      const r = this.washRollers[ri];
+      if (this.isMobile && r.root.parent && !r.root.parent.visible) continue;
+      const dxR = r.stationX - p.x;
+      const dzR = r.stationZ - p.z;
+      if (dxR * dxR + dzR * dzR > 165 * 165) continue;
+
+      const spinSpeed = washBoost ? 11.5 : 3.4;
+      r.spinAngle += spinSpeed * this.loopDt;
+      const bones = r.bones;
+      if (bones.length >= 5) {
+        bones[0].rotation.y = r.spinAngle;
+        const flexAmp = washBoost ? 0.14 : 0.032;
+        const flexFreq = washBoost ? 10.5 : 3.2;
+        const w1 = Math.sin(this.signalTimer * flexFreq + r.phase);
+        const w2 = Math.cos(this.signalTimer * (flexFreq * 1.15) + r.phase * 1.3);
+        bones[1].rotation.z = w1 * flexAmp * 0.45;
+        bones[2].rotation.z = w2 * flexAmp * 0.78;
+        bones[3].rotation.x = w1 * flexAmp * 0.85;
+        bones[4].rotation.z = -w2 * flexAmp;
+        const flare = washBoost ? 1.0 + Math.sin(this.signalTimer * 14 + r.phase) * 0.06 : 1.0;
+        bones[2].scale.set(flare, 1, flare);
+        bones[3].scale.set(flare, 1, flare);
       }
     }
 
-    // Animate 3D pedestrians & station/depot workers smoothly (hidden & skipped outside cull radius on mobile)
+    // Drive soapy foam coating -> brush scrub -> sparkling clean vehicle transition
+    if (this.washAnimActive && this.washFoamInst) {
+      this.washAnimProgress += this.loopDt / 4.2;
+      if (this.washAnimProgress >= 1.0) {
+        this.washAnimActive = false;
+        this.washAnimProgress = 0;
+        this.washFoamInst.visible = false;
+        this.dirtPercent = 0;
+        this.lastAppliedDirtInt = 0;
+        this.truckRig.applyDirt(0, this.currentPaintHex, this.currentLivery);
+      } else {
+        const pr = this.washAnimProgress;
+        const soapFactor =
+          pr < 0.35
+            ? pr / 0.35
+            : pr < 0.72
+              ? 1.0
+              : Math.max(0, 1.0 - (pr - 0.72) / 0.28);
+        const dirtFactor = Math.max(0, Math.min(1, (this.washStartDirt / 100) * Math.max(0, 1 - pr * 1.5)));
+
+        const paintMat = this.truckRig.paintMaterial;
+        this._soapBaseColor.set(this.currentLivery === 'solid' ? this.currentPaintHex : '#ffffff');
+        if (dirtFactor > 0.001) {
+          this._soapBaseColor.lerp(this._soapDustColor, dirtFactor * 0.62);
+        }
+        paintMat.color.copy(this._soapBaseColor).lerp(this._soapFoamColor, soapFactor * 0.72);
+        paintMat.roughness = 0.22 + dirtFactor * 0.56 * (1 - soapFactor) + soapFactor * 0.14;
+        if (paintMat instanceof THREE.MeshPhysicalMaterial) {
+          paintMat.clearcoat = 0.65 * (1 - dirtFactor * 0.85) + soapFactor * 0.3;
+          paintMat.clearcoatRoughness = 0.12 * (1 - soapFactor * 0.5);
+        }
+
+        // Update pooled bubbly white soap suds clinging to and rinsing off the vehicle
+        const dummy = this._soapDummy;
+        const rinseDrop = pr > 0.65 ? (pr - 0.65) / 0.35 : 0;
+        this.washFoamInst.visible = soapFactor > 0.02;
+        for (let fi = 0; fi < this.washFoamParticles.length; fi++) {
+          const fp = this.washFoamParticles[fi];
+          const bubbleWave = 0.82 + 0.22 * Math.sin(this.signalTimer * 7.5 + fp.phase);
+          const curScale = fp.scale * soapFactor * bubbleWave;
+          const dropY = fp.ly - rinseDrop * (1.1 + fp.dripSpeed);
+          const swirlX = fp.lx + Math.sin(this.signalTimer * 5.2 + fp.phase) * 0.14 * (1 - rinseDrop);
+          const swirlZ = fp.lz + Math.cos(this.signalTimer * 4.4 + fp.phase) * 0.16;
+          const wx = p.x + swirlX * hCos + swirlZ * hSin;
+          const wz = p.z - swirlX * hSin + swirlZ * hCos;
+          dummy.position.set(wx, Math.max(truckY + 0.25, truckY + dropY), wz);
+          dummy.rotation.set(fp.phase + this.signalTimer * 1.4, p.heading, 0);
+          dummy.scale.setScalar(Math.max(0.001, curScale));
+          dummy.updateMatrix();
+          this.washFoamInst.setMatrixAt(fi, dummy.matrix);
+        }
+        this.washFoamInst.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    this.camera.getWorldDirection(this._camFwdTmp);
+    const camPosX = this.camera.position.x;
+    const camPosZ = this.camera.position.z;
+    const camFwdX = this._camFwdTmp.x;
+    const camFwdZ = this._camFwdTmp.z;
+
+    // Animate 3D pedestrians & station/depot workers smoothly (hidden & skipped outside cull radius or behind camera)
     const tSec = this.signalTimer;
     const cullDist = this.isLowEndMobile ? 95 : this.isMobile ? 125 : 99999;
+    const cullDistSq = cullDist * cullDist;
     for (const npc of this.npcs) {
-      const npcVisible = !this.isMobile || (Math.abs(npc.baseX - p.x) <= cullDist && Math.abs(npc.baseZ - p.z) <= cullDist);
+      let npcVisible = !this.isMobile || (Math.abs(npc.baseX - p.x) <= cullDist && Math.abs(npc.baseZ - p.z) <= cullDist);
+      if (npcVisible) {
+        const toCamX = npc.baseX - camPosX;
+        const toCamZ = npc.baseZ - camPosZ;
+        const camD2 = toCamX * toCamX + toCamZ * toCamZ;
+        if (camD2 > cullDistSq || (camD2 > 32 * 32 && toCamX * camFwdX + toCamZ * camFwdZ < -14)) {
+          npcVisible = false;
+        }
+      }
       if (npc.root.visible !== npcVisible) npc.root.visible = npcVisible;
       if (!npcVisible) continue;
 
@@ -9036,20 +9433,31 @@ export class TruckSimEngine {
       }
     }
 
-    // Rotate giant wind turbines smoothly across Turkish hills (culled beyond 450m on mobile)
+    // Rotate giant wind turbines smoothly across Turkish hills (culled beyond 450m or behind camera)
     if (animateAmbientBg) {
       for (const wt of this.windTurbineRotors) {
-        if (this.isMobile && wt.pivot.parent) {
+        if (wt.pivot.parent) {
           const gp = wt.pivot.parent.position;
-          if (!wt.pivot.parent.visible || Math.abs(gp.x - p.x) > 450 || Math.abs(gp.z - p.z) > 450) continue;
+          if (!wt.pivot.parent.visible) continue;
+          if (this.isMobile && (Math.abs(gp.x - p.x) > 450 || Math.abs(gp.z - p.z) > 450)) continue;
+          const toWtX = gp.x - camPosX;
+          const toWtZ = gp.z - camPosZ;
+          if (toWtX * toWtX + toWtZ * toWtZ > 55 * 55 && toWtX * camFwdX + toWtZ * camFwdZ < -25) continue;
         }
         wt.pivot.rotation.z = tSec * wt.speed + wt.phase;
       }
     }
 
-    // Animate lively kids playing in neighborhood parks & soccer pitches (hidden & skipped outside 175m on mobile)
+    // Animate lively kids playing in neighborhood parks & soccer pitches (hidden & skipped outside cull radius or behind camera)
     for (const k of this.kids) {
-      const kidVisible = !this.isMobile || (Math.abs(k.centerX - p.x) <= cullDist && Math.abs(k.centerZ - p.z) <= cullDist);
+      let kidVisible = !this.isMobile || (Math.abs(k.centerX - p.x) <= cullDist && Math.abs(k.centerZ - p.z) <= cullDist);
+      if (kidVisible) {
+        const toKX = k.centerX - camPosX;
+        const toKZ = k.centerZ - camPosZ;
+        if (toKX * toKX + toKZ * toKZ > 32 * 32 && toKX * camFwdX + toKZ * camFwdZ < -14) {
+          kidVisible = false;
+        }
+      }
       if (k.person.root.visible !== kidVisible) k.person.root.visible = kidVisible;
       if (!kidVisible) continue;
 
@@ -9090,9 +9498,16 @@ export class TruckSimEngine {
       }
     }
 
-    // Animate bouncing neighborhood soccer balls (hidden & skipped outside 175m on mobile)
+    // Animate bouncing neighborhood soccer balls (hidden & skipped outside cull radius or behind camera)
     for (const sb of this.soccerBalls) {
-      const ballVisible = !this.isMobile || (Math.abs(sb.centerX - p.x) <= cullDist && Math.abs(sb.centerZ - p.z) <= cullDist);
+      let ballVisible = !this.isMobile || (Math.abs(sb.centerX - p.x) <= cullDist && Math.abs(sb.centerZ - p.z) <= cullDist);
+      if (ballVisible) {
+        const toSX = sb.centerX - camPosX;
+        const toSZ = sb.centerZ - camPosZ;
+        if (toSX * toSX + toSZ * toSZ > 32 * 32 && toSX * camFwdX + toSZ * camFwdZ < -14) {
+          ballVisible = false;
+        }
+      }
       if (sb.mesh.visible !== ballVisible) sb.mesh.visible = ballVisible;
       if (!ballVisible) continue;
 
@@ -9506,6 +9921,7 @@ export class TruckSimEngine {
   }
 
   private spawnCrashBurst(x: number, y: number, z: number, intensity: number): void {
+    this.activeCrashParticleCount = this.crashParticles.length;
     for (const p of this.crashParticles) {
       if (p.isSmoke) {
         const ang = Math.random() * Math.PI * 2;
@@ -9539,6 +9955,11 @@ export class TruckSimEngine {
     const truckFwdZ = Math.cos(this.physics.heading);
     const truckHitX = this.physics.x + truckFwdX * 2.1;
     const truckHitZ = this.physics.z + truckFwdZ * 2.1;
+    this.camera.getWorldDirection(this._camFwdTmp);
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
+    const camFwdX = this._camFwdTmp.x;
+    const camFwdZ = this._camFwdTmp.z;
     this.trafficFrameCounter++;
     const canCollide = this.screenState === 'playing';
 
@@ -9575,10 +9996,10 @@ export class TruckSimEngine {
       // Maintain safe queue spacing behind other vehicles in the SAME lane accounting for vehicle lengths (semi-trucks!)
       if (!isFarMobile) {
         const segLen = car.segLen;
-        for (let j = 0; j < this.trafficCars.length; j++) {
-          if (i === j) continue;
-          const other = this.trafficCars[j];
-          if (other.segmentId !== car.segmentId || other.dir !== car.dir) continue;
+        const segList = this.trafficCarsBySegment.get(car.segmentId) ?? this.trafficCars;
+        for (let j = 0; j < segList.length; j++) {
+          const other = segList[j];
+          if (other === car || other.dir !== car.dir) continue;
           if (Math.abs(other.laneOffset - car.laneOffset) > 1.8) continue;
           const safeGapT = (car.halfLen + other.halfLen + 11.5) / segLen;
           const ahead = (other.t - car.t) * car.dir;
@@ -9676,7 +10097,13 @@ export class TruckSimEngine {
 
       car.worldX = baseX + car.hitOffsetX;
       car.worldZ = baseZ + car.hitOffsetZ;
-      const carVisible = !this.isMobile || (Math.abs(car.worldX - this.physics.x) <= 340 && Math.abs(car.worldZ - this.physics.z) <= 340);
+      const toCarX = car.worldX - camX;
+      const toCarZ = car.worldZ - camZ;
+      const behindCamera =
+        toCarX * toCarX + toCarZ * toCarZ > 45 * 45 && toCarX * camFwdX + toCarZ * camFwdZ < -18;
+      const carVisible =
+        !behindCamera &&
+        (!this.isMobile || (Math.abs(car.worldX - this.physics.x) <= 340 && Math.abs(car.worldZ - this.physics.z) <= 340));
       if (car.mesh.visible !== carVisible) car.mesh.visible = carVisible;
       const carY = 0.08 + getBridgeDeckElevationAtT(car.segmentId, car.t);
       const carYaw = (car.dir === 1 ? s.heading : s.heading + Math.PI) + car.hitYaw;
@@ -9764,25 +10191,31 @@ export class TruckSimEngine {
       }
     }
 
-    // Update active crash sparks & smoke puffs
-    for (const p of this.crashParticles) {
-      if (p.life <= 0) continue;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.mesh.visible = false;
-        continue;
+    // Update active crash sparks & smoke puffs (completely skipped when idle)
+    if (this.activeCrashParticleCount > 0) {
+      let alive = 0;
+      for (let pi = 0; pi < this.crashParticles.length; pi++) {
+        const p = this.crashParticles[pi];
+        if (p.life <= 0) continue;
+        p.life -= dt;
+        if (p.life <= 0) {
+          p.mesh.visible = false;
+          continue;
+        }
+        alive++;
+        const ratio = p.life / p.maxLife;
+        if (p.isSmoke) {
+          p.vy *= Math.exp(-1.2 * dt);
+          p.mesh.scale.setScalar(0.75 + (1 - ratio) * 2.1);
+        } else {
+          p.vy -= 14.5 * dt;
+        }
+        p.mesh.position.x += p.vx * dt;
+        p.mesh.position.y = Math.max(0.12, p.mesh.position.y + p.vy * dt);
+        p.mesh.position.z += p.vz * dt;
+        (p.mesh.material as THREE.MeshBasicMaterial).opacity = ratio * (p.isSmoke ? 0.52 : 0.95);
       }
-      const ratio = p.life / p.maxLife;
-      if (p.isSmoke) {
-        p.vy *= Math.exp(-1.2 * dt);
-        p.mesh.scale.setScalar(0.75 + (1 - ratio) * 2.1);
-      } else {
-        p.vy -= 14.5 * dt;
-      }
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y = Math.max(0.12, p.mesh.position.y + p.vy * dt);
-      p.mesh.position.z += p.vz * dt;
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = ratio * (p.isSmoke ? 0.52 : 0.95);
+      this.activeCrashParticleCount = alive;
     }
 
     // Smoothly interpolate real-time remote multiplayer trucks, pedestrians & seated passengers!
@@ -9930,6 +10363,7 @@ export class TruckSimEngine {
     const rawDt = (now - this.lastFrameMs) / 1000;
     this.lastFrameMs = now;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    this.loopDt = dt;
 
     this.signalTimer += dt;
     this.waterTimeUniform.value = this.signalTimer;
@@ -10017,7 +10451,7 @@ export class TruckSimEngine {
     this.updateMobileCulling(false);
 
     const prevGear = this.physics.gear;
-    const roadInfo = getNearestRoadInfo(this.physics.x, this.physics.z);
+    const roadInfo = getNearestRoadInfo(this.physics.x, this.physics.z, this._roadInfoOut);
     const onApron = isOnDepotApron(this.physics.x, this.physics.z);
     const offRoad = !onApron && roadInfo.distance > ROAD_HALF_WIDTH + 2.5;
     const shouldUpdateAudio = now - this.lastAudioUpdateMs >= 50;
@@ -10050,7 +10484,7 @@ export class TruckSimEngine {
       const hp = getEffectiveHorsepower(this.currentTruckSpec, this.currentEngineTier);
       const topSpeedBonusKmh =
         getEffectiveTopSpeedKmh(this.currentTruckSpec, this.currentEngineTier) - this.currentTruckSpec.topSpeedKmh;
-      this.physics = stepTruckPhysics(
+      stepTruckPhysics(
         this.physics,
         {
           steerInput: liveInput.steer,
@@ -10067,7 +10501,8 @@ export class TruckSimEngine {
         hp,
         this.wheelSettings.transmission,
         dt,
-        offRoad
+        offRoad,
+        this.physics
       );
       this.shiftUpPending = false;
       this.shiftDownPending = false;
@@ -10089,69 +10524,83 @@ export class TruckSimEngine {
       // Real spring-damper air suspension simulation (ECAS ride height + pitch/roll/heave)
       const accelMs2 = (this.physics.speedMs - this.prevSpeedMs) / Math.max(0.008, dt);
       this.prevSpeedMs = this.physics.speedMs;
-      this.suspension = stepSuspensionPhysics(this.suspension, {
-        accelMs2,
-        steerAngle: liveInput.steer,
-        speedMs: this.physics.speedMs,
-        offRoad,
-        roadTimeSec: this.signalTimer,
-        heightMode: this.suspensionSettings.height,
-        stiffnessMode: this.suspensionSettings.stiffness,
-        gearShifted: this.physics.gear !== prevGear && this.physics.gear !== 0,
-        isBus: this.currentTruckSpec.vehicleType === 'bus',
-        dt,
-      });
+      stepSuspensionPhysics(
+        this.suspension,
+        {
+          accelMs2,
+          steerAngle: liveInput.steer,
+          speedMs: this.physics.speedMs,
+          offRoad,
+          roadTimeSec: this.signalTimer,
+          heightMode: this.suspensionSettings.height,
+          stiffnessMode: this.suspensionSettings.stiffness,
+          gearShifted: this.physics.gear !== prevGear && this.physics.gear !== 0,
+          isBus: this.currentTruckSpec.vehicleType === 'bus',
+          dt,
+        },
+        this.suspension
+      );
       this.cabPitch = this.suspension.pitch;
       this.cabRoll = this.suspension.roll;
 
       // Multi-spine building, roundabout, monument & fuel-island static collision resolution (zero pass-through!)
       const hSin = Math.sin(this.physics.heading);
       const hCos = Math.cos(this.physics.heading);
-      const spineOffsets =
-        this.currentTruckSpec.vehicleType === 'bus' ? [4.9, 1.8, -1.6, -4.8] : [2.4, 0, -2.2];
-      let hitAnyStatic = false;
-      for (const sOff of spineOffsets) {
-        const sx = this.physics.x + hSin * sOff;
-        const sz = this.physics.z + hCos * sOff;
-        const res = this.resolveCircleStaticCollisions(sx, sz, 1.38);
-        if (res.hit) {
-          const dx = res.x - sx;
-          const dz = res.z - sz;
-          this.physics.x += dx;
-          this.physics.z += dz;
-          const vn = this.physics.speedMs * (hSin * res.nx + hCos * res.nz);
-          if (vn < 0) {
-            this.physics.speedMs *= 0.45;
-          }
-          hitAnyStatic = true;
-        }
-      }
-      if (this.physics.hasTrailer) {
-        const hitchX = this.physics.x + hSin * this.truckRig.hitchLocalZ;
-        const hitchZ = this.physics.z + hCos * this.truckRig.hitchLocalZ;
-        const tSin = Math.sin(this.physics.trailerHeading);
-        const tCos = Math.cos(this.physics.trailerHeading);
-        for (const tOff of [-2.4, -6.4, -10.4]) {
-          const tx = hitchX + tSin * tOff;
-          const tz = hitchZ + tCos * tOff;
-          const res = this.resolveCircleStaticCollisions(tx, tz, 1.38);
+      if (
+        Math.abs(this.physics.speedMs) > 0.015 ||
+        liveInput.throttle > 0.02 ||
+        liveInput.brake > 0.02 ||
+        this.shakeTrauma > 0.05
+      ) {
+        const spineOffsets =
+          this.currentTruckSpec.vehicleType === 'bus' ? [4.9, 1.8, -1.6, -4.8] : [2.4, 0, -2.2];
+        let hitAnyStatic = false;
+        for (let si = 0; si < spineOffsets.length; si++) {
+          const sOff = spineOffsets[si];
+          const sx = this.physics.x + hSin * sOff;
+          const sz = this.physics.z + hCos * sOff;
+          const res = this.resolveCircleStaticCollisions(sx, sz, 1.38);
           if (res.hit) {
-            this.physics.x += res.x - tx;
-            this.physics.z += res.z - tz;
-            this.physics.speedMs *= 0.65;
+            const dx = res.x - sx;
+            const dz = res.z - sz;
+            this.physics.x += dx;
+            this.physics.z += dz;
+            const vn = this.physics.speedMs * (hSin * res.nx + hCos * res.nz);
+            if (vn < 0) {
+              this.physics.speedMs *= 0.45;
+            }
             hitAnyStatic = true;
           }
         }
-      }
-      if (hitAnyStatic && this.hitCooldown <= 0 && Math.abs(this.physics.speedMs) > 3.2) {
-        const impact = Math.min(1.6, Math.abs(this.physics.speedMs) / 14);
-        const dmgMult = 1 - (this.currentTruckSpec.damageResistance ?? 0);
-        this.physics.damage = Math.min(100, this.physics.damage + (1.6 + impact * 2.4) * dmgMult);
-        this.suspension.pitch -= 0.03 * impact;
-        this.shakeTrauma = Math.max(this.shakeTrauma, Math.min(0.85, 0.35 + impact * 0.3));
-        this.hitCooldown = 0.55;
-        this.audio.playImpact(impact);
-        if (this.wheelSettings.ffbEnabled) this.triggerFfbTest();
+        if (this.physics.hasTrailer) {
+          const hitchX = this.physics.x + hSin * this.truckRig.hitchLocalZ;
+          const hitchZ = this.physics.z + hCos * this.truckRig.hitchLocalZ;
+          const tSin = Math.sin(this.physics.trailerHeading);
+          const tCos = Math.cos(this.physics.trailerHeading);
+          const trailerSpines = [-2.4, -6.4, -10.4];
+          for (let ti = 0; ti < trailerSpines.length; ti++) {
+            const tOff = trailerSpines[ti];
+            const tx = hitchX + tSin * tOff;
+            const tz = hitchZ + tCos * tOff;
+            const res = this.resolveCircleStaticCollisions(tx, tz, 1.38);
+            if (res.hit) {
+              this.physics.x += res.x - tx;
+              this.physics.z += res.z - tz;
+              this.physics.speedMs *= 0.65;
+              hitAnyStatic = true;
+            }
+          }
+        }
+        if (hitAnyStatic && this.hitCooldown <= 0 && Math.abs(this.physics.speedMs) > 3.2) {
+          const impact = Math.min(1.6, Math.abs(this.physics.speedMs) / 14);
+          const dmgMult = 1 - (this.currentTruckSpec.damageResistance ?? 0);
+          this.physics.damage = Math.min(100, this.physics.damage + (1.6 + impact * 2.4) * dmgMult);
+          this.suspension.pitch -= 0.03 * impact;
+          this.shakeTrauma = Math.max(this.shakeTrauma, Math.min(0.85, 0.35 + impact * 0.3));
+          this.hitCooldown = 0.55;
+          this.audio.playImpact(impact);
+          if (this.wheelSettings.ffbEnabled) this.triggerFfbTest();
+        }
       }
 
       // Tight bridge parapet barrier on Bosphorus Bridge, soft guardrail outside plazas elsewhere
