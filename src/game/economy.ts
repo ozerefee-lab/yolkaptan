@@ -29,9 +29,9 @@ export function getDefaultWheelSettings(mobile = isLikelyMobileDevice()): WheelS
   return mobile
     ? {
         ...DEFAULT_WHEEL_SETTINGS,
-        graphicsPreset: 'medium',
+        graphicsPreset: 'high',
         shadowQuality: 'off',
-        upscaleMode: 'balanced',
+        upscaleMode: 'quality',
         casSharpness: 0.35,
         cinematicGrade: false,
         volumetricBeams: false,
@@ -82,6 +82,7 @@ export function createDefaultSave(): SaveData {
     driverAppearance: { ...DEFAULT_DRIVER_APPEARANCE },
     mobilePerfV2: mobile ? true : undefined,
     mobilePerfV3: mobile ? true : undefined,
+    mobilePerfV4: mobile ? true : undefined,
   };
 }
 
@@ -93,6 +94,7 @@ export function loadSaveData(): SaveData {
     const base = createDefaultSave();
     const mobile = isLikelyMobileDevice();
     const needsMobilePerfMigration = mobile && !parsed.mobilePerfV3;
+    const needsMobileCrispUpgrade = mobile && !parsed.mobilePerfV4;
     const safeNum = (v: unknown, fallback: number, min = 0) =>
       typeof v === 'number' && Number.isFinite(v) ? Math.max(min, v) : fallback;
     const ownedTruckIds =
@@ -106,11 +108,14 @@ export function loadSaveData(): SaveData {
         : finalOwned[0];
     const validModes = ['performance', 'balanced', 'quality', 'ultra'] as const;
     const rawMode = parsed.wheelSettings?.upscaleMode;
-    const upscaleMode = needsMobilePerfMigration
+    let upscaleMode = needsMobilePerfMigration
       ? base.wheelSettings.upscaleMode
       : validModes.includes(rawMode as typeof validModes[number])
         ? (rawMode as typeof validModes[number])
         : base.wheelSettings.upscaleMode;
+    if (needsMobileCrispUpgrade && (upscaleMode === 'balanced' || upscaleMode === 'performance')) {
+      upscaleMode = 'quality';
+    }
     const rawTod = parsed.wheelSettings?.timeOfDay;
     const timeOfDay =
       rawTod === 'morning' || rawTod === 'sunset' || rawTod === 'night'
@@ -119,11 +124,14 @@ export function loadSaveData(): SaveData {
 
     const validGfx = ['low', 'medium', 'high', 'ultra'] as const;
     const rawGfx = parsed.wheelSettings?.graphicsPreset;
-    const graphicsPreset = needsMobilePerfMigration
+    let graphicsPreset = needsMobilePerfMigration
       ? base.wheelSettings.graphicsPreset
       : validGfx.includes(rawGfx as typeof validGfx[number])
         ? (rawGfx as typeof validGfx[number])
         : base.wheelSettings.graphicsPreset;
+    if (needsMobileCrispUpgrade && (graphicsPreset === 'low' || graphicsPreset === 'medium')) {
+      graphicsPreset = 'high';
+    }
     const validShadow = ['off', 'medium', 'high', 'ultra'] as const;
     const rawShadow = parsed.wheelSettings?.shadowQuality;
     const shadowQuality = needsMobilePerfMigration
@@ -151,6 +159,7 @@ export function loadSaveData(): SaveData {
       ...parsed,
       mobilePerfV2: mobile ? true : parsed.mobilePerfV2,
       mobilePerfV3: mobile ? true : parsed.mobilePerfV3,
+      mobilePerfV4: mobile ? true : parsed.mobilePerfV4,
       money: VIP_UNLIMITED_MONEY,
       xp: safeNum(parsed.xp, base.xp, 0),
       completedJobs: Math.round(safeNum(parsed.completedJobs, base.completedJobs, 0)),

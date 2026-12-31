@@ -770,21 +770,14 @@ export class TruckSimEngine {
     const h = container.clientHeight || window.innerHeight;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.isMobile,
+      antialias: !this.isSoftwareGl && !this.isLowEndMobile,
       powerPreference: 'high-performance',
       stencil: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.isMobile ? 1.12 : 1.12;
-    const bootDprCap = this.isSoftwareGl
-      ? 1
-      : this.isLowEndMobile
-        ? 0.88
-        : this.isMobile
-          ? 1.0
-          : Math.min(window.devicePixelRatio || 1, 2.5);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, bootDprCap));
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.setPixelRatio(this.computeTargetPixelRatio());
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isMobile;
     this.renderer.shadowMap.type = this.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
@@ -895,7 +888,7 @@ export class TruckSimEngine {
 
     // Build textures & static scenic world
     const maxAniso = Math.min(
-      this.isLowEndMobile ? 2 : this.isMobile ? 4 : 16,
+      this.isLowEndMobile ? 4 : this.isMobile ? 8 : 16,
       this.renderer.capabilities.getMaxAnisotropy()
     );
     this.contactShadowTex = createContactShadowTexture();
@@ -2880,7 +2873,7 @@ export class TruckSimEngine {
   }
 
   private buildIstanbulLandmarks(): void {
-    const bldgAniso = Math.min(this.isMobile ? 4 : 8, this.renderer.capabilities.getMaxAnisotropy());
+    const bldgAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     const aptTex = createIstanbulBuildingTexture('apt');
     const towerTex = createIstanbulBuildingTexture('tower');
     const warmTex = createIstanbulBuildingTexture('warm');
@@ -8052,18 +8045,18 @@ export class TruckSimEngine {
     }
     if (this.isMobile) {
       if (this.isLowEndMobile) {
-        return Math.min(rawDpr, 0.88);
+        return Math.min(rawDpr, Math.max(1.15, rawDpr * 0.55));
       }
       if (isUltra) {
-        return Math.min(rawDpr, 1.28);
+        return Math.min(rawDpr, 2.6);
       }
       if (isQuality) {
-        return Math.min(rawDpr, 1.15);
+        return Math.min(rawDpr, Math.max(1.9, rawDpr * 0.85));
       }
       if (mode === 'balanced') {
-        return Math.min(rawDpr, 1.0);
+        return Math.min(rawDpr, Math.max(1.65, rawDpr * 0.74));
       }
-      return Math.min(rawDpr, 0.9);
+      return Math.min(rawDpr, Math.max(1.4, rawDpr * 0.62));
     }
     const maxAllowedPr = isUltra ? Math.min(Math.max(rawDpr, 1.5), 2.5) : Math.min(Math.max(rawDpr, 1.25), 2.0);
     return isUltra
