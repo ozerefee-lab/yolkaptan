@@ -623,6 +623,8 @@ export class TruckSimEngine {
   private currentSoundSystem: SoundSystemSpec | null = null;
   private currentSoundSettings: SoundSystemSettings = { ...DEFAULT_SOUND_SYSTEM_SETTINGS };
   private bassPulseProvider: (() => number) | null = null;
+  private spatialAudioCallback: ((gain01: number, lowpassHz: number) => void) | null = null;
+  private lastSpatialUpdateMs = 0;
 
   public toggleBusDoors(): boolean {
     if (this.currentTruckSpec.vehicleType !== 'bus' || this.onFoot) return false;
@@ -9019,6 +9021,10 @@ export class TruckSimEngine {
     this.bassPulseProvider = provider;
   }
 
+  public setSpatialAudioCallback(cb: ((gain01: number, lowpassHz: number) => void) | null): void {
+    this.spatialAudioCallback = cb;
+  }
+
   public toggleWipers(): void {
     this.wipersOn = !this.wipersOn;
   }
@@ -9147,6 +9153,16 @@ export class TruckSimEngine {
     const idx = order.indexOf(this.cameraMode);
     this.cameraMode = order[(idx + 1) % order.length];
     this.orbitYawOffset = 0;
+    this.callbacks.onCameraChanged?.(this.cameraMode);
+    return this.cameraMode;
+  }
+
+  public setCameraMode(mode: CameraMode, orbitYaw = 0): CameraMode {
+    if (this.onFoot && mode === 'cockpit') {
+      this.setOnFootInternal(false);
+    }
+    this.cameraMode = mode;
+    this.orbitYawOffset = orbitYaw;
     this.callbacks.onCameraChanged?.(this.cameraMode);
     return this.cameraMode;
   }
@@ -10100,6 +10116,31 @@ export class TruckSimEngine {
         this.currentSoundSettings.exteriorAudible;
       const bass = shouldPulse && this.bassPulseProvider ? this.bassPulseProvider() : 0;
       this.truckRig.updateSoundSystemAudio?.(bass, this.signalTimer, this.currentSoundSettings);
+    }
+    if (this.spatialAudioCallback) {
+      const nowSp = performance.now();
+      if (nowSp - this.lastSpatialUpdateMs > 90) {
+        this.lastSpatialUpdateMs = nowSp;
+        if (!this.onFoot) {
+          // Inside vehicle cockpit or chase cam
+          const insideCab = this.cameraMode === 'cockpit';
+          this.spatialAudioCallback(
+            insideCab ? 1.0 : this.currentSoundSettings.exteriorAudible ? 0.92 : 0.65,
+            insideCab ? 20000 : this.currentSoundSettings.exteriorAudible ? 14500 : 4200
+          );
+        } else {
+          // Walking on foot near vs far from the truck
+          const d = Math.hypot(this.driverX - p.x, this.driverZ - p.z);
+          if (!this.currentSoundSettings.exteriorAudible) {
+            const leak = Math.max(0.04, 0.22 * (1 - Math.min(1, d / 26)));
+            this.spatialAudioCallback(leak, 320);
+          } else {
+            const atten = Math.max(0.06, 1 - Math.min(1, Math.max(0, d - 3) / 48));
+            const lp = 320 + atten * 13500;
+            this.spatialAudioCallback(atten, lp);
+          }
+        }
+      }
     }
 
     // Position real headlight spotlight cone ahead of truck when attached

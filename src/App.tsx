@@ -5,7 +5,7 @@ import { GarageModal } from './components/GarageModal';
 import { JobsModal } from './components/JobsModal';
 import { MapModal } from './components/MapModal';
 import { MultiplayerModal } from './components/MultiplayerModal';
-import { ChevronDown, ChevronUp, Phone, PhoneOff, Video, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, DoorOpen, Eye, Phone, PhoneOff, Radio, Video, X, Zap } from 'lucide-react';
 import { MusicPlayerModal, type SpotifyEmbedItem } from './components/MusicPlayerModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { DeliveryModal, PauseModal } from './components/StatusModals';
@@ -213,6 +213,10 @@ export default function App() {
   const [activeCustomIdx, setActiveCustomIdx] = useState(0);
   const [spotifyItem, setSpotifyItem] = useState<SpotifyEmbedItem | null>(null);
   const [spotifyCompact, setSpotifyCompact] = useState(false);
+  const [spotifySyncEnabled, setSpotifySyncEnabled] = useState(true);
+  const [spotifyLiveCapture, setSpotifyLiveCapture] = useState(false);
+  const [spotifyInsideView, setSpotifyInsideView] = useState(false);
+  const [garageViewMode, setGarageViewMode] = useState<'exterior' | 'interior'>('exterior');
   const [garageInitialTab, setGarageInitialTab] = useState<'dealer' | 'customize' | 'sound'>('dealer');
 
   const [touchEnabled, setTouchEnabled] = useState<boolean>(() => {
@@ -316,8 +320,28 @@ export default function App() {
 
   useEffect(() => {
     const engine = new RadioMusicEngine();
+    engine.setSpotifyCaptureListener((active) => setSpotifyLiveCapture(active));
     musicRef.current = engine;
+
+    const handleSpotifyMessage = (ev: MessageEvent) => {
+      if (typeof ev.origin !== 'string' || !ev.origin.includes('spotify.com')) return;
+      let payloadData = ev.data;
+      if (typeof payloadData === 'string') {
+        try {
+          payloadData = JSON.parse(payloadData);
+        } catch {
+          return;
+        }
+      }
+      if (payloadData && payloadData.type === 'playback_update' && payloadData.payload) {
+        const playing = !payloadData.payload.isPaused;
+        musicRef.current?.setSpotifyState(true, playing);
+      }
+    };
+    window.addEventListener('message', handleSpotifyMessage);
+
     return () => {
+      window.removeEventListener('message', handleSpotifyMessage);
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -617,6 +641,9 @@ export default function App() {
     const initSoundSettings = saveRef.current.soundSystemSettings ?? DEFAULT_SOUND_SYSTEM_SETTINGS;
     engine.setSoundSystem(initSoundSpec, initSoundSettings);
     engine.setBassPulseProvider(() => musicRef.current?.getBassEnergy() ?? 0);
+    engine.setSpatialAudioCallback((gain01, lpHz) => {
+      musicRef.current?.setSpatialAcoustic(gain01, lpHz);
+    });
     musicRef.current?.applySoundSystemSettings(initSoundSettings, initSoundSpec);
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
@@ -936,6 +963,9 @@ export default function App() {
       if (truckId === res.nextSave.activeTruckId) {
         engineRef.current?.setSoundSystem(spec, settings);
         musicRef.current?.applySoundSystemSettings(settings, spec);
+        if (spec) {
+          musicRef.current?.playBassTest(spec);
+        }
       }
       showToast(spec ? `${spec.name} (${spec.rmsWatts}W) takıldı!` : 'Ses sistemi çıkarıldı');
     },
@@ -1236,12 +1266,66 @@ export default function App() {
         musicRef.current?.pause();
         setMusicPlaying(false);
       }
-      showToast(`Spotify: ${item.title}`);
+      musicRef.current?.setSpotifySyncEnabled(spotifySyncEnabled);
+      musicRef.current?.setSpotifyState(true, true);
+      showToast(`Spotify: ${item.title} (Bass Ritim Senkronlu)`);
+    } else {
+      musicRef.current?.setSpotifyState(false, false);
+    }
+  };
+
+  const handleToggleSpotifySync = () => {
+    const next = !spotifySyncEnabled;
+    setSpotifySyncEnabled(next);
+    musicRef.current?.setSpotifySyncEnabled(next);
+    if (spotifyItem && next) {
+      musicRef.current?.setSpotifyState(true, true);
+    }
+    showToast(next ? 'Spotify Bass İçe/Dışa Senkronu Açık' : 'Spotify Bass Senkronu Kapalı');
+  };
+
+  const handleToggleSpotifyLiveCapture = async () => {
+    if (!musicRef.current) return;
+    if (spotifyLiveCapture) {
+      musicRef.current.stopSpotifyAudioCapture();
+      showToast('Canlı Ses Analizi Durduruldu');
+      return;
+    }
+    const ok = await musicRef.current.startSpotifyAudioCapture();
+    if (ok) {
+      showToast('Canlı Spotify Sesi Yakalandı — Hoparlörler Birebir Senkron!');
+    } else {
+      showToast('Sekme sesi izni verilmedi, ritim senkronu devrede');
+    }
+  };
+
+  const handleToggleSpotifyCabinView = () => {
+    if (modalRef.current === 'garage') {
+      setGarageViewMode((prev) => {
+        const next = prev === 'interior' ? 'exterior' : 'interior';
+        showToast(next === 'interior' ? 'Garaj: Kabin İçi (Ses Sistemi)' : 'Garaj: Dış Görünüm');
+        return next;
+      });
+      return;
+    }
+    if (!engineRef.current) return;
+    const currentlyInsideSound = spotifyInsideView && hudRef.current.cameraMode === 'cockpit';
+    if (!currentlyInsideSound) {
+      engineRef.current.setCameraMode('cockpit', Math.PI + 0.22);
+      setSpotifyInsideView(true);
+      showToast('İçe Girildi: Kabin Ses Sistemi Görünümü');
+    } else {
+      engineRef.current.setCameraMode('chase', 0);
+      setSpotifyInsideView(false);
+      showToast('Dışa Çıkıldı: Araç Dışı Görünüm');
     }
   };
 
   const handleSelectMusicGenre = (genre: Exclude<MusicGenreId, 'custom'>) => {
-    if (spotifyItem) setSpotifyItem(null);
+    if (spotifyItem) {
+      setSpotifyItem(null);
+      musicRef.current?.setSpotifyState(false, false);
+    }
     setMusicGenre(genre);
     setMusicPlaying(true);
     musicRef.current?.playGenre(genre);
@@ -1251,7 +1335,10 @@ export default function App() {
 
   const handleToggleMusicPlay = () => {
     const next = musicRef.current?.togglePlay() ?? false;
-    if (next && spotifyItem) setSpotifyItem(null);
+    if (next && spotifyItem) {
+      setSpotifyItem(null);
+      musicRef.current?.setSpotifyState(false, false);
+    }
     setMusicPlaying(next);
   };
 
@@ -1557,9 +1644,19 @@ export default function App() {
         <GarageModal
           save={save}
           initialTab={garageInitialTab}
+          viewMode={garageViewMode}
+          onChangeViewMode={setGarageViewMode}
           bassPulseProvider={() => musicRef.current?.getBassEnergy() ?? 0}
+          musicPlaying={musicPlaying}
+          onToggleMusicPlay={handleToggleMusicPlay}
+          onPlayBassTest={() => {
+            const cur = saveRef.current;
+            const activeSpec = getSoundSystemById(cur.truckSoundSystems?.[cur.activeTruckId]);
+            musicRef.current?.playBassTest(activeSpec);
+          }}
           onClose={() => {
             setGarageInitialTab('dealer');
+            setGarageViewMode('exterior');
             closeModal();
           }}
           onSelectTruck={handleSelectTruck}
@@ -1674,11 +1771,24 @@ export default function App() {
           customTracks={customTracks}
           activeCustomIdx={activeCustomIdx}
           spotifyItem={spotifyItem}
+          spotifySyncEnabled={spotifySyncEnabled}
+          spotifyLiveCapture={spotifyLiveCapture}
           activeSoundSystem={getSoundSystemById(save.truckSoundSystems?.[save.activeTruckId])}
           soundSettings={save.soundSystemSettings ?? DEFAULT_SOUND_SYSTEM_SETTINGS}
           onChangeSoundSettings={handleChangeSoundSettings}
+          onPlayBassTest={() => {
+            const cur = saveRef.current;
+            const activeSpec = getSoundSystemById(cur.truckSoundSystems?.[cur.activeTruckId]);
+            musicRef.current?.playBassTest(activeSpec);
+          }}
+          onToggleSpotifySync={handleToggleSpotifySync}
+          onToggleSpotifyLiveCapture={() => {
+            void handleToggleSpotifyLiveCapture();
+          }}
+          onToggleSpotifyCabinView={handleToggleSpotifyCabinView}
           onOpenSoundShop={() => {
             setGarageInitialTab('sound');
+            setGarageViewMode('interior');
             openModal('garage');
           }}
           onSelectSpotify={handleSelectSpotify}
@@ -1815,17 +1925,70 @@ export default function App() {
         </div>
       )}
 
-      {/* Persistent Spotify Embed Player (keeps playing smoothly while driving!) */}
+      {/* Persistent Spotify Embed Player (visible over both Open World and Garage İçe Gir!) */}
       {spotifyItem && (
-        <div className="fixed bottom-4 left-4 z-[25] w-[310px] sm:w-[340px] max-w-[calc(100vw-2rem)] rounded-xl border border-[#1ed760]/45 bg-[#0d121a] shadow-2xl overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#121923] border-b border-white/10">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-2 h-2 rounded-full bg-[#1ed760] shrink-0" />
+        <div className="fixed bottom-4 left-4 z-[35] w-[320px] sm:w-[360px] max-w-[calc(100vw-2rem)] rounded-xl border border-[#1ed760]/45 bg-[#0d121a] shadow-2xl overflow-hidden">
+          <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 bg-[#121923] border-b border-white/10">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  spotifySyncEnabled || spotifyLiveCapture ? 'bg-[#1ed760] animate-pulse' : 'bg-slate-500'
+                }`}
+              />
               <span className="text-[11px] font-semibold text-slate-100 truncate">
                 {spotifyItem.title}
               </span>
             </div>
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleToggleSpotifyCabinView}
+                title="Kabin İçi / Dışa Çık"
+                className={`px-2 py-1 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer border ${
+                  (modal === 'garage' ? garageViewMode === 'interior' : (spotifyInsideView && hud.cameraMode === 'cockpit'))
+                    ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                    : 'bg-white/8 hover:bg-white/15 border-white/12 text-slate-200'
+                }`}
+              >
+                {(modal === 'garage' ? garageViewMode === 'interior' : (spotifyInsideView && hud.cameraMode === 'cockpit')) ? (
+                  <Eye className="w-3 h-3" />
+                ) : (
+                  <DoorOpen className="w-3 h-3" />
+                )}
+                <span>
+                  {(modal === 'garage' ? garageViewMode === 'interior' : (spotifyInsideView && hud.cameraMode === 'cockpit'))
+                    ? 'Dışa Çık'
+                    : 'İçe Gir'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleSpotifySync}
+                title="Hoparlör Bass İçe/Dışa Senkronu"
+                className={`px-1.5 py-1 rounded text-[10px] font-bold flex items-center gap-0.5 cursor-pointer border ${
+                  spotifySyncEnabled
+                    ? 'bg-[#1db954]/25 border-[#1ed760]/60 text-[#d1fae5]'
+                    : 'bg-white/6 border-white/10 text-slate-400'
+                }`}
+              >
+                <Zap className="w-3 h-3" />
+                <span>Bass</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleToggleSpotifyLiveCapture();
+                }}
+                title="Sekmeden Gerçek Spotify Sesini Yakala"
+                className={`px-1.5 py-1 rounded text-[10px] font-bold flex items-center gap-0.5 cursor-pointer border ${
+                  spotifyLiveCapture
+                    ? 'bg-fuchsia-500/28 border-fuchsia-400/65 text-fuchsia-100'
+                    : 'bg-white/6 hover:bg-white/14 border-white/10 text-slate-300'
+                }`}
+              >
+                <Radio className="w-3 h-3" />
+                <span>{spotifyLiveCapture ? 'Canlı' : 'Yakala'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setSpotifyCompact((v) => !v)}
@@ -1836,7 +1999,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setSpotifyItem(null)}
+                onClick={() => handleSelectSpotify(null)}
                 aria-label="Spotify Kapat"
                 className="p-1 text-slate-300 hover:text-rose-400 cursor-pointer"
               >

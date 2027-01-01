@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Disc3,
+  DoorOpen,
   ExternalLink,
   Link2,
   Music2,
@@ -15,6 +16,7 @@ import {
   Upload,
   Volume2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   MUSIC_STATIONS,
@@ -128,10 +130,16 @@ interface MusicPlayerModalProps {
   customTracks: CustomTrack[];
   activeCustomIdx: number;
   spotifyItem: SpotifyEmbedItem | null;
+  spotifySyncEnabled?: boolean;
+  spotifyLiveCapture?: boolean;
   activeSoundSystem?: SoundSystemSpec | null;
   soundSettings?: SoundSystemSettings;
   onChangeSoundSettings?: (next: SoundSystemSettings) => void;
   onOpenSoundShop?: () => void;
+  onPlayBassTest?: () => void;
+  onToggleSpotifySync?: () => void;
+  onToggleSpotifyLiveCapture?: () => void;
+  onToggleSpotifyCabinView?: () => void;
   onSelectSpotify: (item: SpotifyEmbedItem | null) => void;
   onTogglePlay: () => void;
   onSelectGenre: (genre: Exclude<MusicGenreId, 'custom'>) => void;
@@ -151,10 +159,16 @@ export function MusicPlayerModal({
   customTracks,
   activeCustomIdx,
   spotifyItem,
+  spotifySyncEnabled = true,
+  spotifyLiveCapture = false,
   activeSoundSystem,
   soundSettings = DEFAULT_SOUND_SYSTEM_SETTINGS,
   onChangeSoundSettings,
   onOpenSoundShop,
+  onPlayBassTest,
+  onToggleSpotifySync,
+  onToggleSpotifyLiveCapture,
+  onToggleSpotifyCabinView,
   onSelectSpotify,
   onTogglePlay,
   onSelectGenre,
@@ -297,21 +311,45 @@ export function MusicPlayerModal({
                 )}
               </div>
 
-              {/* Quick Presets & DSP Power */}
+              {/* Quick Presets, Bass Test & DSP Power */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onChangeSoundSettings?.({ ...soundSettings, enabled: !soundSettings.enabled })
-                  }
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
-                    soundSettings.enabled
-                      ? 'bg-emerald-500/22 border-emerald-400/60 text-emerald-200'
-                      : 'bg-white/5 border-white/15 text-slate-400'
-                  }`}
-                >
-                  DSP Amfi: {soundSettings.enabled ? 'Açık' : 'Kapalı'}
-                </button>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeSoundSettings?.({ ...soundSettings, enabled: !soundSettings.enabled })
+                    }
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                      soundSettings.enabled
+                        ? 'bg-emerald-500/22 border-emerald-400/60 text-emerald-200'
+                        : 'bg-white/5 border-white/15 text-slate-400'
+                    }`}
+                  >
+                    DSP Amfi: {soundSettings.enabled ? 'Açık' : 'Kapalı'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onTogglePlay}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1 cursor-pointer ${
+                      isPlaying
+                        ? 'bg-amber-500/24 border-amber-400/65 text-amber-100'
+                        : 'bg-fuchsia-500/25 hover:bg-fuchsia-500/35 border-fuchsia-400/65 text-fuchsia-100'
+                    }`}
+                  >
+                    {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    {isPlaying ? 'Sesi Durdur' : 'Sesi Aç'}
+                  </button>
+                  {onPlayBassTest && (
+                    <button
+                      type="button"
+                      onClick={onPlayBassTest}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500/22 hover:bg-amber-500/32 border border-amber-400/65 text-amber-100 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                      Bass Testi
+                    </button>
+                  )}
+                </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {(
                     [
@@ -582,42 +620,87 @@ export function MusicPlayerModal({
                 </div>
               </div>
 
-              {/* Active Spotify Notice & Actions */}
+              {/* Active Spotify Notice & Bass Sync Actions */}
               {spotifyItem ? (
-                <div className="rounded-xl bg-[#141b26] border border-[#1db954]/35 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#1ed760]">
-                      Spotify Oynatıcı Açık
+                <div className="rounded-xl bg-[#141b26] border border-[#1db954]/35 p-3.5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#1ed760]">
+                        Spotify Oynatıcı Açık
+                      </div>
+                      <div className="text-sm font-semibold text-slate-100 truncate">
+                        {spotifyItem.title}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Spotify çalarken subwoofer konileri otomatik olarak içe-dışa hareket eder; istersen Canlı Ses Yakala ile gerçek ritme kilitleyebilirsin.
+                      </div>
                     </div>
-                    <div className="text-sm font-semibold text-slate-100 truncate">
-                      {spotifyItem.title}
-                    </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">
-                      Pencereyi kapatsan bile sol alttaki mini oynatıcıdan çalmaya devam eder. Tam şarkı için tarayıcıda Spotify hesabınla giriş yapabilirsin.
+                    <div className="flex items-center gap-2 shrink-0">
+                      <a
+                        href={spotifyItem.openUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-semibold text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Spotify&apos;da Aç
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => onSelectSpotify(null)}
+                        className="px-3 py-2 rounded-lg bg-rose-500/18 hover:bg-rose-500/30 border border-rose-400/40 text-xs font-semibold text-rose-200 cursor-pointer whitespace-nowrap"
+                      >
+                        Kapat
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <a
-                      href={spotifyItem.openUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-semibold text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      Spotify&apos;da Aç
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => onSelectSpotify(null)}
-                      className="px-3 py-2 rounded-lg bg-rose-500/18 hover:bg-rose-500/30 border border-rose-400/40 text-xs font-semibold text-rose-200 cursor-pointer whitespace-nowrap"
-                    >
-                      Kapat
-                    </button>
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
+                    {onToggleSpotifySync && (
+                      <button
+                        type="button"
+                        onClick={onToggleSpotifySync}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                          spotifySyncEnabled
+                            ? 'bg-emerald-500/22 border-emerald-400/60 text-emerald-200'
+                            : 'bg-white/5 border-white/15 text-slate-400'
+                        }`}
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        Bass İçe/Dışa: {spotifySyncEnabled ? 'Açık' : 'Kapalı'}
+                      </button>
+                    )}
+                    {onToggleSpotifyLiveCapture && (
+                      <button
+                        type="button"
+                        onClick={onToggleSpotifyLiveCapture}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                          spotifyLiveCapture
+                            ? 'bg-fuchsia-500/25 border-fuchsia-400/65 text-fuchsia-100'
+                            : 'bg-white/6 hover:bg-white/12 border-white/15 text-slate-200'
+                        }`}
+                      >
+                        <Radio className="w-3.5 h-3.5" />
+                        {spotifyLiveCapture ? 'Canlı Ses Kilitli' : 'Canlı Ses Yakala'}
+                      </button>
+                    )}
+                    {onToggleSpotifyCabinView && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleSpotifyCabinView();
+                          onClose();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-amber-500/22 hover:bg-amber-500/32 border border-amber-400/60 text-amber-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <DoorOpen className="w-3.5 h-3.5" />
+                        Kabin İçe Gir / Bak
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
                 <div className="rounded-lg bg-white/4 border border-white/8 p-3.5 text-[11px] text-slate-400 leading-relaxed">
-                  Yukarıdaki listelerden birini seç veya Spotify&apos;dan kopyaladığın herhangi bir şarkı/liste bağlantısını yapıştır. Seçtiğin oynatıcı sol alt köşede açılır, böylece yolda sürerken kesintisiz dinleyebilirsin!
+                  Yukarıdaki listelerden birini seç veya Spotify&apos;dan kopyaladığın herhangi bir şarkı/liste bağlantısını yapıştır. Seçtiğin oynatıcı sol alt köşede açılır, subwooferların içe-dışa vuruşuyla birlikte dinleyebilirsin!
                 </div>
               )}
             </>

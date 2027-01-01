@@ -162,9 +162,9 @@ export function buildSoundSystemRig(
     led.position.z = 0.014;
     unit.add(led);
 
-    // Dark recessed gasket behind cone
+    // Dark recessed gasket behind cone (deepened for inward cone excursion)
     const backPlate = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(radius * 0.91, segs)), portDarkMat);
-    backPlate.position.z = -0.018;
+    backPlate.position.z = -0.036;
     unit.add(backPlate);
 
     // Moving Cone + Dustcap assembly (translates along +Z on bass pulse!)
@@ -405,9 +405,13 @@ export function buildSoundSystemRig(
     const enabled = settings ? settings.enabled : true;
     const clampedBass = enabled ? Math.max(0, Math.min(1.35, bass01)) : 0;
 
-    // Excursion of each subwoofer cone (+Z punch & subtle scale bloom)
-    const punchZ = clampedBass * 0.034;
-    const scaleXY = 1 + clampedBass * 0.055;
+    // True bidirectional in-and-out excursion of each subwoofer cone (+Z punch & -Z inward pull)
+    const wave = Math.sin(timeSec * 38) * 0.5 + 0.5;
+    const punchZ =
+      clampedBass > 0.02
+        ? (wave * 1.48 - 0.42) * Math.min(1.25, clampedBass) * 0.036
+        : 0;
+    const scaleXY = 1 + punchZ * 1.35;
     for (let i = 0; i < subConeGroups.length; i++) {
       const cg = subConeGroups[i];
       cg.position.z = punchZ;
@@ -415,7 +419,7 @@ export function buildSoundSystemRig(
     }
 
     // Tweeter crisp pulse
-    const twScale = 1 + clampedBass * 0.03;
+    const twScale = 1 + Math.max(0, punchZ) * 0.9;
     for (let i = 0; i < tweeterPods.length; i++) {
       tweeterPods[i].scale.setScalar(twScale);
     }

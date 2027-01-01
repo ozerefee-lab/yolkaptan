@@ -11,14 +11,18 @@ import {
   Download,
   Eye,
   Fuel,
+  Pause,
+  Play,
   RotateCw,
   Search,
   Sliders,
   Sparkles,
   Speaker,
   Store,
+  Volume2,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ACCESSORY_ITEMS,
@@ -55,6 +59,11 @@ interface GarageModalProps {
   save: SaveData;
   initialTab?: 'dealer' | 'customize' | 'sound';
   bassPulseProvider?: () => number;
+  musicPlaying?: boolean;
+  viewMode?: 'exterior' | 'interior';
+  onChangeViewMode?: (mode: 'exterior' | 'interior') => void;
+  onToggleMusicPlay?: () => void;
+  onPlayBassTest?: () => void;
   onClose: () => void;
   onSelectTruck: (truckId: string) => void;
   onBuyTruck: (truckId: string) => void;
@@ -80,6 +89,11 @@ export function GarageModal({
   save,
   initialTab = 'dealer',
   bassPulseProvider,
+  musicPlaying = false,
+  viewMode: controlledViewMode,
+  onChangeViewMode,
+  onToggleMusicPlay,
+  onPlayBassTest,
   onClose,
   onSelectTruck,
   onBuyTruck,
@@ -98,7 +112,13 @@ export function GarageModal({
   const [soundCategory, setSoundCategory] = useState<'all' | SoundSystemCategory>('all');
   const [soundSearch, setSoundSearch] = useState('');
   const [showSoundSettings, setShowSoundSettings] = useState(false);
-  const [viewMode, setViewMode] = useState<'exterior' | 'interior'>('exterior');
+  const [localViewMode, setLocalViewMode] = useState<'exterior' | 'interior'>('exterior');
+  const viewMode = controlledViewMode ?? localViewMode;
+  const setViewMode = (updater: 'exterior' | 'interior' | ((prev: 'exterior' | 'interior') => 'exterior' | 'interior')) => {
+    const next = typeof updater === 'function' ? updater(viewMode) : updater;
+    setLocalViewMode(next);
+    onChangeViewMode?.(next);
+  };
   const [dockOpen, setDockOpen] = useState(true);
   const [previewTruckId, setPreviewTruckId] = useState<string>(save.activeTruckId);
   const [exportState, setExportState] = useState<'idle' | 'busy' | 'done'>('idle');
@@ -342,6 +362,32 @@ export function GarageModal({
             </button>
           </div>
           <div className="text-[9px] text-slate-400">Ekrana dokunup etrafa bak</div>
+          <div className="flex items-center gap-1 pt-1 border-t border-white/10 w-full">
+            {onToggleMusicPlay && (
+              <button
+                type="button"
+                onClick={onToggleMusicPlay}
+                className={`flex-1 px-2 py-1 rounded text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer border ${
+                  musicPlaying
+                    ? 'bg-emerald-500/25 border-emerald-400/70 text-emerald-100'
+                    : 'bg-fuchsia-500/25 border-fuchsia-400/70 text-fuchsia-100'
+                }`}
+              >
+                {musicPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                <span>{musicPlaying ? 'Durdur' : 'Sesi Aç'}</span>
+              </button>
+            )}
+            {onPlayBassTest && (
+              <button
+                type="button"
+                onClick={onPlayBassTest}
+                className="px-2 py-1 rounded bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/70 text-amber-100 text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
+              >
+                <Zap className="w-3 h-3" />
+                <span>Bass</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -873,7 +919,31 @@ export function GarageModal({
                         ))}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {onToggleMusicPlay && (
+                          <button
+                            type="button"
+                            onClick={onToggleMusicPlay}
+                            className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                              musicPlaying
+                                ? 'bg-emerald-500/25 border-emerald-400/70 text-emerald-100'
+                                : 'bg-fuchsia-500/25 hover:bg-fuchsia-500/35 border-fuchsia-400/70 text-fuchsia-100'
+                            }`}
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            {musicPlaying ? 'Sesi Durdur' : 'Sesi Aç (Çal)'}
+                          </button>
+                        )}
+                        {onPlayBassTest && (
+                          <button
+                            type="button"
+                            onClick={onPlayBassTest}
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-500/22 hover:bg-amber-500/32 border border-amber-400/60 text-amber-100 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Zap className="w-3.5 h-3.5" />
+                            Bass Testi
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setShowSoundSettings((s) => !s)}

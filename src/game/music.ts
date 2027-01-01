@@ -238,6 +238,8 @@ export class RadioMusicEngine {
   private reverbDelay: DelayNode | null = null;
   private reverbSend: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private spatialFilter: BiquadFilterNode | null = null;
+  private spatialGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private freqBins: Uint8Array<ArrayBuffer> | null = null;
   private outGain: GainNode | null = null;
@@ -258,6 +260,17 @@ export class RadioMusicEngine {
   private audioElSource: MediaElementAudioSourceNode | null = null;
   private customTracks: CustomTrack[] = [];
   private customIdx = 0;
+
+  // Spotify Embed bass-sync + optional live tab audio capture analyser
+  private spotifyActive = false;
+  private spotifyPlaying = false;
+  private spotifySyncEnabled = true;
+  private spotifyBeatPhase = 0;
+  private spotifyCaptureStream: MediaStream | null = null;
+  private spotifyCaptureSource: MediaStreamAudioSourceNode | null = null;
+  private spotifyAnalyser: AnalyserNode | null = null;
+  private spotifyBins: Uint8Array<ArrayBuffer> | null = null;
+  private onSpotifyCaptureChange?: (active: boolean) => void;
 
   private ensureContext(): boolean {
     if (!this.ctx) {
@@ -303,6 +316,14 @@ export class RadioMusicEngine {
         this.compressor.attack.value = 0.004;
         this.compressor.release.value = 0.14;
 
+        this.spatialFilter = this.ctx.createBiquadFilter();
+        this.spatialFilter.type = 'lowpass';
+        this.spatialFilter.frequency.value = 20000;
+        this.spatialFilter.Q.value = 0.7;
+
+        this.spatialGain = this.ctx.createGain();
+        this.spatialGain.gain.value = 1.0;
+
         this.analyser = this.ctx.createAnalyser();
         this.analyser.fftSize = 128;
         this.analyser.smoothingTimeConstant = 0.65;
@@ -311,7 +332,7 @@ export class RadioMusicEngine {
         this.outGain = this.ctx.createGain();
         this.outGain.gain.value = this.muted ? 0 : this.volume;
 
-        // Main DSP chain: busInput -> subFilter -> midFilter -> trebleFilter -> compressor -> analyser -> outGain -> dest
+        // Main DSP chain: busInput -> subFilter -> midFilter -> trebleFilter -> compressor -> spatialFilter -> spatialGain -> analyser -> outGain -> dest
         this.busInput.connect(this.subFilter);
         this.subFilter.connect(this.midFilter);
         this.midFilter.connect(this.trebleFilter);
@@ -323,7 +344,9 @@ export class RadioMusicEngine {
         reverbDamp.connect(this.reverbSend);
         this.reverbSend.connect(this.compressor);
 
-        this.compressor.connect(this.analyser);
+        this.compressor.connect(this.spatialFilter);
+        this.spatialFilter.connect(this.spatialGain);
+        this.spatialGain.connect(this.analyser);
         this.analyser.connect(this.outGain);
         this.outGain.connect(this.ctx.destination);
 
@@ -384,7 +407,168 @@ export class RadioMusicEngine {
   }
 
   /**
-   * Returns normalized [0..1.3] real-time bass energy for 3D subwoofer cone excursion & LED pulse.
+   * Adjusts perceived audio muffling & attenuation when player steps outside vehicle on foot.
+   */
+  public setSpatialAcoustic(gain01: number, lowpassHz: number): void {
+    if (!this.ctx || !this.spatialGain || !this.spatialFilter) return;
+    const t = this.ctx.currentTime;
+    this.spatialGain.gain.setTargetAtTime(Math.max(0.03, Math.min(1.15, gain01)), t, 0.08);
+    this.spatialFilter.frequency.setTargetAtTime(Math.max(160, Math.min(20000, lowpassHz)), t, 0.08);
+  }
+
+  /**
+   * Triggers a real booming 808 subwoofer drop & low-end frequency sweep directly through
+   * the vehicle's sound system DSP chain so the user immediately hears & feels the speakers.
+   */
+  public playBassTest(spec?: SoundSystemSpec | null): void {
+    if (!this.ensureContext() || !this.ctx || !this.dspTarget) return;
+    if (spec !== undefined) {
+      this.activeSystem = spec;
+      this.applyDspParams();
+    }
+    const target = this.dspTarget;
+    const t = this.ctx.currentTime;
+    this.kickEnv = 1.25;
+
+    // 1. Punchy 808 double-kick transient
+    [0, 0.34, 0.68].forEach((offset, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(140, t + offset);
+      osc.frequency.exponentialRampToValueAtTime(idx === 2 ? 34 : 40, t + offset + 0.24);
+      g.gain.setValueAtTime(0.001, t + offset);
+      g.gain.linearRampToValueAtTime(0.55, t + offset + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.38);
+      osc.connect(g);
+      g.connect(target);
+      osc.start(t + offset);
+      osc.stop(t + offset + 0.4);
+    });
+
+    // 2. Deep sustained sub-bass sweep (88 Hz -> 32 Hz)
+    const subOsc = this.ctx.createOscillator();
+    const subHarmonic = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(88, t + 0.72);
+    subOsc.frequency.exponentialRampToValueAtTime(32, t + 2.1);
+    subHarmonic.type = 'triangle';
+    subHarmonic.frequency.setValueAtTime(176, t + 0.72);
+    subHarmonic.frequency.exponentialRampToValueAtTime(64, t + 2.1);
+
+    const harmGain = this.ctx.createGain();
+    harmGain.gain.value = 0.22;
+
+    subGain.gain.setValueAtTime(0.001, t + 0.7);
+    subGain.gain.linearRampToValueAtTime(0.48, t + 0.8);
+    subGain.gain.setValueAtTime(0.42, t + 1.85);
+    subGain.gain.exponentialRampToValueAtTime(0.001, t + 2.35);
+
+    subOsc.connect(subGain);
+    subHarmonic.connect(harmGain);
+    harmGain.connect(subGain);
+    subGain.connect(target);
+    subOsc.start(t + 0.7);
+    subHarmonic.start(t + 0.7);
+    subOsc.stop(t + 2.38);
+    subHarmonic.stop(t + 2.38);
+
+    // Keep cone excursion envelope elevated during sweep
+    window.setTimeout(() => { this.kickEnv = 1.15; }, 340);
+    window.setTimeout(() => { this.kickEnv = 1.25; }, 680);
+    window.setTimeout(() => { this.kickEnv = 0.95; }, 1150);
+    window.setTimeout(() => { this.kickEnv = 0.75; }, 1600);
+  }
+
+  public setSpotifyState(active: boolean, playing?: boolean): void {
+    this.spotifyActive = active;
+    if (playing !== undefined) {
+      this.spotifyPlaying = playing;
+    } else if (!active) {
+      this.spotifyPlaying = false;
+    }
+    if (!active) {
+      this.stopSpotifyAudioCapture();
+    }
+  }
+
+  public setSpotifySyncEnabled(enabled: boolean): void {
+    this.spotifySyncEnabled = enabled;
+  }
+
+  public setSpotifyCaptureListener(cb?: (active: boolean) => void): void {
+    this.onSpotifyCaptureChange = cb;
+  }
+
+  public isLiveAudioCaptureActive(): boolean {
+    return Boolean(this.spotifyAnalyser && this.spotifyCaptureStream);
+  }
+
+  public async startSpotifyAudioCapture(): Promise<boolean> {
+    if (!navigator.mediaDevices?.getDisplayMedia) return false;
+    if (!this.ensureContext() || !this.ctx) return false;
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        audio: true,
+        video: true,
+      });
+      // Immediately discard video tracks — only audio spectrum is needed
+      stream.getVideoTracks().forEach((vt) => vt.stop());
+      const audioTracks = stream.getAudioTracks();
+      if (!audioTracks.length) {
+        stream.getTracks().forEach((tr) => tr.stop());
+        return false;
+      }
+      this.stopSpotifyAudioCapture();
+      this.spotifyCaptureStream = stream;
+      const src = this.ctx.createMediaStreamSource(stream);
+      const analyser = this.ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.58;
+      // Connect ONLY to analyser (never destination) so there is zero audio echo
+      src.connect(analyser);
+      this.spotifyCaptureSource = src;
+      this.spotifyAnalyser = analyser;
+      this.spotifyBins = new Uint8Array(analyser.frequencyBinCount);
+      this.spotifyPlaying = true;
+      audioTracks[0].addEventListener('ended', () => {
+        this.stopSpotifyAudioCapture();
+      });
+      this.onSpotifyCaptureChange?.(true);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public stopSpotifyAudioCapture(): void {
+    if (this.spotifyCaptureSource) {
+      try {
+        this.spotifyCaptureSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.spotifyCaptureSource = null;
+    }
+    if (this.spotifyCaptureStream) {
+      this.spotifyCaptureStream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
+      this.spotifyCaptureStream = null;
+    }
+    this.spotifyAnalyser = null;
+    this.spotifyBins = null;
+    this.onSpotifyCaptureChange?.(false);
+  }
+
+  /**
+   * Returns normalized [0..1.35] real-time bass energy for 3D subwoofer cone excursion & LED pulse.
    */
   public getBassEnergy(): number {
     const now = performance.now();
@@ -392,8 +576,45 @@ export class RadioMusicEngine {
     this.lastBassUpdateMs = now;
     this.kickEnv = Math.max(0, this.kickEnv - dt * 4.4);
 
-    if (!this.playing || this.muted || !this.dspSettings.enabled) {
-      return this.kickEnv * 0.35;
+    if (this.muted) {
+      return 0;
+    }
+
+    const bassScale = Math.max(0.4, 1 + this.dspSettings.bassGainDb / 14);
+    const sysBoost = this.activeSystem ? 0.85 + Math.min(0.5, this.activeSystem.rmsWatts / 12000) : 0.9;
+
+    // 1. Live captured Spotify tab audio FFT sub-bass energy (20Hz - 280Hz)
+    if (this.spotifyActive && this.spotifyAnalyser && this.spotifyBins) {
+      this.spotifyAnalyser.getByteFrequencyData(this.spotifyBins);
+      const subSum =
+        (this.spotifyBins[0] +
+          this.spotifyBins[1] +
+          this.spotifyBins[2] +
+          this.spotifyBins[3] +
+          this.spotifyBins[4]) /
+        (5 * 255);
+      if (!this.dspSettings.enabled) return subSum * 0.25;
+      return Math.min(1.35, Math.max(subSum * 1.55, this.kickEnv) * bassScale * sysBoost);
+    }
+
+    // 2. Rhythmic Spotify Beat-Sync whenever Spotify is playing & Beat-Sync is enabled
+    if (this.spotifyActive && this.spotifySyncEnabled && this.spotifyPlaying && !this.playing) {
+      if (!this.dspSettings.enabled) return 0.12;
+      // 114 BPM energetic club/road kick envelope + organic sub sustain
+      this.spotifyBeatPhase = (this.spotifyBeatPhase + dt * (114 / 60)) % 4;
+      const beatFrac = this.spotifyBeatPhase % 1;
+      const kickPunch = Math.exp(-beatFrac * 7.5);
+      const subSwell = 0.28 + 0.24 * Math.sin(this.spotifyBeatPhase * Math.PI * 0.5);
+      const offBeat = Math.exp(-((this.spotifyBeatPhase + 0.5) % 1) * 11) * 0.35;
+      const env = Math.max(this.kickEnv, kickPunch * 0.92 + subSwell + offBeat);
+      return Math.min(1.35, env * bassScale * sysBoost);
+    }
+
+    if (!this.playing && this.kickEnv <= 0.02) {
+      return 0;
+    }
+    if (!this.dspSettings.enabled) {
+      return this.kickEnv * 0.25;
     }
 
     let fftBass = 0;
@@ -404,8 +625,6 @@ export class RadioMusicEngine {
       fftBass = sum;
     }
 
-    const bassScale = Math.max(0.4, 1 + this.dspSettings.bassGainDb / 14);
-    const sysBoost = this.activeSystem ? 0.85 + Math.min(0.5, this.activeSystem.rmsWatts / 12000) : 0.9;
     return Math.min(1.35, Math.max(fftBass * 1.45, this.kickEnv) * bassScale * sysBoost);
   }
 
@@ -745,6 +964,7 @@ export class RadioMusicEngine {
 
   public dispose(): void {
     this.pause();
+    this.stopSpotifyAudioCapture();
     if (this.audioEl) {
       this.audioEl.src = '';
       this.audioEl = null;
@@ -763,6 +983,8 @@ export class RadioMusicEngine {
     this.reverbDelay = null;
     this.reverbSend = null;
     this.compressor = null;
+    this.spatialFilter = null;
+    this.spatialGain = null;
     this.analyser = null;
     this.freqBins = null;
     this.outGain = null;
