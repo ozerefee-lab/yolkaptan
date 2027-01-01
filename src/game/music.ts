@@ -1,3 +1,6 @@
+import { DEFAULT_SOUND_SYSTEM_SETTINGS } from './soundSystems';
+import type { SoundSystemSettings, SoundSystemSpec } from './types';
+
 /**
  * Built-in multi-genre stereo music radio engine + custom MP3/WAV/OGG playlist player.
  * Works 100% offline with zero CORS/stream errors and supports every popular driving genre.
@@ -228,6 +231,15 @@ const PATTERNS: Record<Exclude<MusicGenreId, 'custom'>, GenrePattern> = {
 
 export class RadioMusicEngine {
   private ctx: AudioContext | null = null;
+  private busInput: GainNode | null = null;
+  private subFilter: BiquadFilterNode | null = null;
+  private midFilter: BiquadFilterNode | null = null;
+  private trebleFilter: BiquadFilterNode | null = null;
+  private reverbDelay: DelayNode | null = null;
+  private reverbSend: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private freqBins: Uint8Array<ArrayBuffer> | null = null;
   private outGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private timer: number | null = null;
@@ -236,9 +248,14 @@ export class RadioMusicEngine {
   private playing = false;
   private volume = 0.55;
   private muted = false;
+  private dspSettings: SoundSystemSettings = { ...DEFAULT_SOUND_SYSTEM_SETTINGS };
+  private activeSystem: SoundSystemSpec | null = null;
+  private kickEnv = 0;
+  private lastBassUpdateMs = 0;
 
   // Custom MP3/audio file playback
   private audioEl: HTMLAudioElement | null = null;
+  private audioElSource: MediaElementAudioSourceNode | null = null;
   private customTracks: CustomTrack[] = [];
   private customIdx = 0;
 
@@ -250,9 +267,67 @@ export class RadioMusicEngine {
           (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!AudioCtx) return false;
         this.ctx = new AudioCtx();
+
+        this.busInput = this.ctx.createGain();
+        this.busInput.gain.value = 1.0;
+
+        this.subFilter = this.ctx.createBiquadFilter();
+        this.subFilter.type = 'lowshelf';
+        this.subFilter.frequency.value = this.dspSettings.subFreqHz;
+        this.subFilter.gain.value = this.dspSettings.bassGainDb;
+
+        this.midFilter = this.ctx.createBiquadFilter();
+        this.midFilter.type = 'peaking';
+        this.midFilter.frequency.value = 1000;
+        this.midFilter.Q.value = 0.9;
+        this.midFilter.gain.value = this.dspSettings.midGainDb;
+
+        this.trebleFilter = this.ctx.createBiquadFilter();
+        this.trebleFilter.type = 'highshelf';
+        this.trebleFilter.frequency.value = 5500;
+        this.trebleFilter.gain.value = this.dspSettings.trebleGainDb;
+
+        // Subtle stereo cabin resonance / delay feedback loop
+        this.reverbDelay = this.ctx.createDelay(0.2);
+        this.reverbDelay.delayTime.value = 0.036;
+        const reverbDamp = this.ctx.createBiquadFilter();
+        reverbDamp.type = 'lowpass';
+        reverbDamp.frequency.value = 2400;
+        this.reverbSend = this.ctx.createGain();
+        this.reverbSend.gain.value = this.dspSettings.cabReverb * 0.22;
+
+        this.compressor = this.ctx.createDynamicsCompressor();
+        this.compressor.threshold.value = -14;
+        this.compressor.knee.value = 14;
+        this.compressor.ratio.value = 4;
+        this.compressor.attack.value = 0.004;
+        this.compressor.release.value = 0.14;
+
+        this.analyser = this.ctx.createAnalyser();
+        this.analyser.fftSize = 128;
+        this.analyser.smoothingTimeConstant = 0.65;
+        this.freqBins = new Uint8Array(this.analyser.frequencyBinCount);
+
         this.outGain = this.ctx.createGain();
         this.outGain.gain.value = this.muted ? 0 : this.volume;
+
+        // Main DSP chain: busInput -> subFilter -> midFilter -> trebleFilter -> compressor -> analyser -> outGain -> dest
+        this.busInput.connect(this.subFilter);
+        this.subFilter.connect(this.midFilter);
+        this.midFilter.connect(this.trebleFilter);
+        this.trebleFilter.connect(this.compressor);
+
+        // Cabin acoustic send
+        this.trebleFilter.connect(this.reverbDelay);
+        this.reverbDelay.connect(reverbDamp);
+        reverbDamp.connect(this.reverbSend);
+        this.reverbSend.connect(this.compressor);
+
+        this.compressor.connect(this.analyser);
+        this.analyser.connect(this.outGain);
         this.outGain.connect(this.ctx.destination);
+
+        this.applyDspParams();
 
         // Prebuild short noise buffer for snare/hi-hat
         const len = Math.floor(this.ctx.sampleRate * 0.25);
@@ -269,12 +344,81 @@ export class RadioMusicEngine {
     return true;
   }
 
+  private get dspTarget(): AudioNode | null {
+    return this.busInput ?? this.outGain;
+  }
+
+  private applyDspParams(): void {
+    if (!this.ctx || !this.subFilter || !this.midFilter || !this.trebleFilter || !this.reverbSend) return;
+    const t = this.ctx.currentTime;
+    const active = this.dspSettings.enabled;
+    const sysBonus = this.activeSystem
+      ? Math.min(5, this.activeSystem.rmsWatts / 2200)
+      : 0;
+    const loudnessBoost = active && this.dspSettings.loudness ? 3.5 : 0;
+
+    this.subFilter.frequency.setTargetAtTime(this.dspSettings.subFreqHz, t, 0.04);
+    this.subFilter.gain.setTargetAtTime(
+      active ? Math.min(20, this.dspSettings.bassGainDb + loudnessBoost + sysBonus) : 0,
+      t,
+      0.04
+    );
+    this.midFilter.gain.setTargetAtTime(active ? this.dspSettings.midGainDb : 0, t, 0.04);
+    this.trebleFilter.gain.setTargetAtTime(
+      active ? this.dspSettings.trebleGainDb + (this.dspSettings.loudness ? 1.5 : 0) : 0,
+      t,
+      0.04
+    );
+    this.reverbSend.gain.setTargetAtTime(active ? this.dspSettings.cabReverb * 0.28 : 0, t, 0.04);
+  }
+
+  public applySoundSystemSettings(
+    settings: SoundSystemSettings,
+    activeSystem?: SoundSystemSpec | null
+  ): void {
+    this.dspSettings = { ...settings };
+    if (activeSystem !== undefined) {
+      this.activeSystem = activeSystem;
+    }
+    this.applyDspParams();
+  }
+
+  /**
+   * Returns normalized [0..1.3] real-time bass energy for 3D subwoofer cone excursion & LED pulse.
+   */
+  public getBassEnergy(): number {
+    const now = performance.now();
+    const dt = this.lastBassUpdateMs > 0 ? Math.min(0.1, (now - this.lastBassUpdateMs) * 0.001) : 0.016;
+    this.lastBassUpdateMs = now;
+    this.kickEnv = Math.max(0, this.kickEnv - dt * 4.4);
+
+    if (!this.playing || this.muted || !this.dspSettings.enabled) {
+      return this.kickEnv * 0.35;
+    }
+
+    let fftBass = 0;
+    if (this.analyser && this.freqBins) {
+      this.analyser.getByteFrequencyData(this.freqBins);
+      // Lowest 4 frequency bins (~20Hz - 350Hz)
+      const sum = (this.freqBins[0] + this.freqBins[1] + this.freqBins[2] + this.freqBins[3]) / (4 * 255);
+      fftBass = sum;
+    }
+
+    const bassScale = Math.max(0.4, 1 + this.dspSettings.bassGainDb / 14);
+    const sysBoost = this.activeSystem ? 0.85 + Math.min(0.5, this.activeSystem.rmsWatts / 12000) : 0.9;
+    return Math.min(1.35, Math.max(fftBass * 1.45, this.kickEnv) * bassScale * sysBoost);
+  }
+
+  public isPlaying(): boolean {
+    return this.playing;
+  }
+
   public setVolume(v: number): void {
     this.volume = Math.max(0, Math.min(1, v));
     if (this.outGain && this.ctx) {
       this.outGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.04);
     }
-    if (this.audioEl) {
+    if (this.audioEl && !this.audioElSource) {
       this.audioEl.volume = this.muted ? 0 : this.volume;
     }
   }
@@ -300,19 +444,32 @@ export class RadioMusicEngine {
   public playCustomTrack(index: number): void {
     if (!this.customTracks.length) return;
     this.stopLoop();
+    this.ensureContext();
     this.genre = 'custom';
     this.customIdx = ((index % this.customTracks.length) + this.customTracks.length) % this.customTracks.length;
     const track = this.customTracks[this.customIdx];
     if (!this.audioEl) {
       this.audioEl = new Audio();
+      this.audioEl.crossOrigin = 'anonymous';
       this.audioEl.addEventListener('ended', () => {
         if (this.playing && this.genre === 'custom' && this.customTracks.length > 0) {
           this.playCustomTrack(this.customIdx + 1);
         }
       });
+      if (this.ctx && this.busInput) {
+        try {
+          this.audioElSource = this.ctx.createMediaElementSource(this.audioEl);
+          this.audioElSource.connect(this.busInput);
+          this.audioEl.volume = 1;
+        } catch {
+          this.audioElSource = null;
+        }
+      }
     }
     this.audioEl.src = track.url;
-    this.audioEl.volume = this.muted ? 0 : this.volume;
+    if (!this.audioElSource) {
+      this.audioEl.volume = this.muted ? 0 : this.volume;
+    }
     this.playing = true;
     void this.audioEl.play().catch(() => {
       // autoplay handled gracefully
@@ -408,7 +565,9 @@ export class RadioMusicEngine {
   }
 
   private playKick(t: number): void {
-    if (!this.ctx || !this.outGain) return;
+    const target = this.dspTarget;
+    if (!this.ctx || !target) return;
+    this.kickEnv = 1.0;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'sine';
@@ -417,7 +576,7 @@ export class RadioMusicEngine {
     g.gain.setValueAtTime(0.32, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
     osc.connect(g);
-    g.connect(this.outGain);
+    g.connect(target);
     osc.start(t);
     osc.stop(t + 0.23);
   }
@@ -435,7 +594,7 @@ export class RadioMusicEngine {
     g.gain.exponentialRampToValueAtTime(0.001, t + (isDarbuka ? 0.08 : 0.14));
     src.connect(filter);
     filter.connect(g);
-    g.connect(this.outGain);
+    g.connect(this.dspTarget ?? this.outGain!);
     src.start(t);
     src.stop(t + 0.15);
 
@@ -466,7 +625,7 @@ export class RadioMusicEngine {
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
     src.connect(hp);
     hp.connect(g);
-    g.connect(this.outGain);
+    g.connect(this.dspTarget ?? this.outGain!);
     src.start(t);
     src.stop(t + 0.05);
   }
@@ -490,7 +649,7 @@ export class RadioMusicEngine {
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
     osc.connect(lp);
     lp.connect(g);
-    g.connect(this.outGain);
+    g.connect(this.dspTarget ?? this.outGain!);
     osc.start(t);
     osc.stop(t + 0.3);
   }
@@ -535,7 +694,7 @@ export class RadioMusicEngine {
 
     osc.connect(lp);
     lp.connect(g);
-    g.connect(this.outGain);
+    g.connect(this.dspTarget ?? this.outGain!);
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
@@ -556,7 +715,7 @@ export class RadioMusicEngine {
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
       osc.connect(bp);
       bp.connect(g);
-      g.connect(this.outGain);
+      g.connect(this.dspTarget ?? this.outGain!);
       osc.start(t);
       osc.stop(t + 0.17);
     });
@@ -578,7 +737,7 @@ export class RadioMusicEngine {
       g.gain.exponentialRampToValueAtTime(0.001, t + 1.5);
       osc.connect(lp);
       lp.connect(g);
-      g.connect(this.outGain);
+      g.connect(this.dspTarget ?? this.outGain!);
       osc.start(t);
       osc.stop(t + 1.55);
     });
@@ -590,12 +749,22 @@ export class RadioMusicEngine {
       this.audioEl.src = '';
       this.audioEl = null;
     }
+    this.audioElSource = null;
     try {
       this.ctx?.close();
     } catch {
       // ignore
     }
     this.ctx = null;
+    this.busInput = null;
+    this.subFilter = null;
+    this.midFilter = null;
+    this.trebleFilter = null;
+    this.reverbDelay = null;
+    this.reverbSend = null;
+    this.compressor = null;
+    this.analyser = null;
+    this.freqBins = null;
     this.outGain = null;
   }
 }

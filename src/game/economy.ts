@@ -1,6 +1,7 @@
 import { ACCESSORY_ITEMS, DEFAULT_ACCESSORIES, DEFAULT_WHEEL_SETTINGS, ENGINE_TIERS, LIVERY_PRESETS, getTruckById } from './catalog';
 import { DEFAULT_DRIVER_APPEARANCE, sanitizeDriverAppearance } from './character';
-import type { DeliverySummary, FreightJob, LiveryId, SaveData, TruckAccessories, WheelSettings } from './types';
+import { DEFAULT_SOUND_SYSTEM_SETTINGS, getSoundSystemById } from './soundSystems';
+import type { DeliverySummary, FreightJob, LiveryId, SaveData, SoundSystemSettings, TruckAccessories, WheelSettings } from './types';
 
 export const SAVE_STORAGE_KEY = 'yolkaptan_save_v1';
 export const VIP_MONEY_THRESHOLD = 100_000_000_000;
@@ -77,6 +78,9 @@ export function createDefaultSave(): SaveData {
     },
     ownedLiveries: ['solid'],
     ownedAccessories: {},
+    ownedSoundSystemIds: [],
+    truckSoundSystems: {},
+    soundSystemSettings: { ...DEFAULT_SOUND_SYSTEM_SETTINGS },
     wheelSettings: getDefaultWheelSettings(mobile),
     driverName,
     driverAppearance: { ...DEFAULT_DRIVER_APPEARANCE },
@@ -177,6 +181,16 @@ export function loadSaveData(): SaveData {
       ownedAccessories: parsed.ownedAccessories && typeof parsed.ownedAccessories === 'object'
         ? parsed.ownedAccessories
         : {},
+      ownedSoundSystemIds: Array.isArray(parsed.ownedSoundSystemIds)
+        ? parsed.ownedSoundSystemIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      truckSoundSystems: parsed.truckSoundSystems && typeof parsed.truckSoundSystems === 'object'
+        ? { ...parsed.truckSoundSystems }
+        : {},
+      soundSystemSettings: {
+        ...DEFAULT_SOUND_SYSTEM_SETTINGS,
+        ...(parsed.soundSystemSettings && typeof parsed.soundSystemSettings === 'object' ? parsed.soundSystemSettings : {}),
+      } as SoundSystemSettings,
       driverName: sanitizeDriverName(parsed.driverName, base.driverName ?? 'Kaptan'),
       driverAppearance: sanitizeDriverAppearance(parsed.driverAppearance),
       wheelSettings: {
@@ -203,6 +217,7 @@ export function loadSaveData(): SaveData {
             ? parsed.wheelSettings.volumetricBeams
             : base.wheelSettings.volumetricBeams,
         particlesEnabled: typeof parsed.wheelSettings?.particlesEnabled === 'boolean' ? parsed.wheelSettings.particlesEnabled : base.wheelSettings.particlesEnabled,
+        trafficEnabled: typeof parsed.wheelSettings?.trafficEnabled === 'boolean' ? parsed.wheelSettings.trafficEnabled : base.wheelSettings.trafficEnabled,
         hShifterButtons:
           parsed.wheelSettings?.hShifterButtons && typeof parsed.wheelSettings.hShifterButtons === 'object'
             ? { ...parsed.wheelSettings.hShifterButtons }
@@ -381,6 +396,46 @@ export function toggleOrBuyAccessory(
         ...save.truckAccessories,
         [truckId]: { ...currentAcc, [key]: nextEnabled },
       },
+    },
+  };
+}
+
+export function buyOrSelectSoundSystem(
+  save: SaveData,
+  truckId: string,
+  systemId: string | null
+): PurchaseResult & { installedId: string | null } {
+  const currentMap = save.truckSoundSystems ?? {};
+  if (!systemId) {
+    return {
+      ok: true,
+      installedId: null,
+      nextSave: {
+        ...save,
+        truckSoundSystems: { ...currentMap, [truckId]: null },
+      },
+    };
+  }
+
+  const spec = getSoundSystemById(systemId);
+  if (!spec) {
+    return { ok: false, reason: 'not-found', installedId: currentMap[truckId] ?? null, nextSave: save };
+  }
+
+  const owned = save.ownedSoundSystemIds ?? [];
+  const isOwned = owned.includes(systemId);
+  if (!isOwned && !isVipMoney(save.money) && save.money < spec.price) {
+    return { ok: false, reason: 'insufficient-funds', installedId: currentMap[truckId] ?? null, nextSave: save };
+  }
+
+  return {
+    ok: true,
+    installedId: systemId,
+    nextSave: {
+      ...save,
+      money: isOwned ? save.money : isVipMoney(save.money) ? VIP_UNLIMITED_MONEY : save.money - spec.price,
+      ownedSoundSystemIds: isOwned ? owned : [...owned, systemId],
+      truckSoundSystems: { ...currentMap, [truckId]: systemId },
     },
   };
 }

@@ -1,12 +1,21 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronUp,
+  DoorOpen,
   Download,
+  Eye,
   Fuel,
   RotateCw,
+  Search,
+  Sliders,
   Sparkles,
+  Speaker,
   Store,
   Wrench,
   X,
@@ -22,10 +31,19 @@ import {
   TRUCK_CATALOG,
   type AccessoryCategory,
 } from '../game/catalog';
-import { formatMoneyTRY } from '../game/economy';
+import { formatMoneyTRY, isVipMoney } from '../game/economy';
+import {
+  DEFAULT_SOUND_SYSTEM_SETTINGS,
+  getSoundSystemById,
+  SOUND_SYSTEM_CATALOG,
+  SOUND_SYSTEM_CATEGORIES,
+} from '../game/soundSystems';
 import type {
   LiveryId,
   SaveData,
+  SoundSystemCategory,
+  SoundSystemLedMode,
+  SoundSystemSettings,
   SuspensionHeightMode,
   SuspensionSettings,
   SuspensionStiffnessMode,
@@ -35,6 +53,8 @@ import { GarageShowroom3D, type GarageShowroom3DHandle } from './GarageShowroom3
 
 interface GarageModalProps {
   save: SaveData;
+  initialTab?: 'dealer' | 'customize' | 'sound';
+  bassPulseProvider?: () => number;
   onClose: () => void;
   onSelectTruck: (truckId: string) => void;
   onBuyTruck: (truckId: string) => void;
@@ -43,6 +63,8 @@ interface GarageModalProps {
   onToggleAccessory: (truckId: string, key: keyof TruckAccessories) => void;
   onUpgradeEngine: (truckId: string, targetTier: number) => void;
   onChangeSuspension: (truckId: string, settings: SuspensionSettings) => void;
+  onSelectSoundSystem: (truckId: string, systemId: string | null) => void;
+  onChangeSoundSettings: (settings: SoundSystemSettings) => void;
   onRepairRefuel: () => void;
 }
 
@@ -56,6 +78,8 @@ const ACCESSORY_TABS: Array<{ id: 'all' | AccessoryCategory; label: string }> = 
 
 export function GarageModal({
   save,
+  initialTab = 'dealer',
+  bassPulseProvider,
   onClose,
   onSelectTruck,
   onBuyTruck,
@@ -64,11 +88,17 @@ export function GarageModal({
   onToggleAccessory,
   onUpgradeEngine,
   onChangeSuspension,
+  onSelectSoundSystem,
+  onChangeSoundSettings,
   onRepairRefuel,
 }: GarageModalProps) {
-  const [tab, setTab] = useState<'dealer' | 'customize'>('dealer');
+  const [tab, setTab] = useState<'dealer' | 'customize' | 'sound'>(initialTab);
   const [vehicleFilter, setVehicleFilter] = useState<'all' | 'truck' | 'bus'>('all');
   const [accFilter, setAccFilter] = useState<'all' | AccessoryCategory>('all');
+  const [soundCategory, setSoundCategory] = useState<'all' | SoundSystemCategory>('all');
+  const [soundSearch, setSoundSearch] = useState('');
+  const [showSoundSettings, setShowSoundSettings] = useState(false);
+  const [viewMode, setViewMode] = useState<'exterior' | 'interior'>('exterior');
   const [dockOpen, setDockOpen] = useState(true);
   const [previewTruckId, setPreviewTruckId] = useState<string>(save.activeTruckId);
   const [exportState, setExportState] = useState<'idle' | 'busy' | 'done'>('idle');
@@ -79,7 +109,7 @@ export function GarageModal({
   const isBus = previewTruck.vehicleType === 'bus';
   const isOwned = save.ownedTruckIds.includes(previewTruck.id);
   const isActive = save.activeTruckId === previewTruck.id;
-  const canAffordTruck = save.money >= previewTruck.price;
+  const canAffordTruck = isVipMoney(save.money) || save.money >= previewTruck.price;
 
   const currentTier = save.truckEngineTiers[previewTruck.id] ?? 0;
   const activePaint = save.truckPaints[previewTruck.id] ?? previewTruck.defaultColor;
@@ -93,6 +123,26 @@ export function GarageModal({
     height: 'normal',
     stiffness: 'balanced',
   };
+  const installedSoundId = save.truckSoundSystems?.[previewTruck.id] ?? null;
+  const activeSoundSpec = useMemo(() => getSoundSystemById(installedSoundId), [installedSoundId]);
+  const soundSettings: SoundSystemSettings = save.soundSystemSettings ?? DEFAULT_SOUND_SYSTEM_SETTINGS;
+  const ownedSoundIds = save.ownedSoundSystemIds ?? [];
+
+  const filteredSoundSystems = useMemo(() => {
+    const q = soundSearch.trim().toLocaleLowerCase('tr-TR');
+    return SOUND_SYSTEM_CATALOG.filter((s) => {
+      if (soundCategory !== 'all' && s.category !== soundCategory) return false;
+      if (!q) return true;
+      return (
+        s.name.toLocaleLowerCase('tr-TR').includes(q) ||
+        s.brand.toLocaleLowerCase('tr-TR').includes(q) ||
+        String(s.rmsWatts).includes(q) ||
+        `${s.subInch}"`.includes(q) ||
+        s.description.toLocaleLowerCase('tr-TR').includes(q)
+      );
+    });
+  }, [soundCategory, soundSearch]);
+
   const filteredCatalog = TRUCK_CATALOG.filter((t) =>
     vehicleFilter === 'all'
       ? true
@@ -114,6 +164,14 @@ export function GarageModal({
     }
   };
 
+  const handleOpenSound = () => {
+    setTab('sound');
+    if (!isOwned) {
+      setPreviewTruckId(save.activeTruckId);
+    }
+    setViewMode('interior');
+  };
+
   return (
     <div
       role="dialog"
@@ -129,6 +187,10 @@ export function GarageModal({
         livery={activeLivery}
         accessories={activeAccessories}
         suspension={activeSuspension}
+        soundSystem={activeSoundSpec}
+        soundSettings={soundSettings}
+        viewMode={viewMode}
+        bassPulseProvider={bassPulseProvider}
         onSelectBgTruck={(id) => {
           setPreviewTruckId(id);
           setDockOpen(true);
@@ -164,7 +226,23 @@ export function GarageModal({
         </div>
 
         {/* Right: Actions */}
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex items-center gap-2 flex-wrap justify-end">
+          <button
+            type="button"
+            onClick={() => setViewMode((v) => (v === 'interior' ? 'exterior' : 'interior'))}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-bold cursor-pointer hover:brightness-115 shadow-lg ${
+              viewMode === 'interior'
+                ? 'border-fuchsia-400/70 text-fuchsia-100'
+                : 'border-amber-400/55 text-amber-100'
+            }`}
+            style={{
+              backgroundColor:
+                viewMode === 'interior' ? 'rgba(112, 26, 117, 0.90)' : 'rgba(120, 53, 15, 0.88)',
+            }}
+          >
+            {viewMode === 'interior' ? <Eye className="w-3.5 h-3.5" /> : <DoorOpen className="w-3.5 h-3.5" />}
+            <span>{viewMode === 'interior' ? 'Dışa Çık' : 'İçe Gir'}</span>
+          </button>
           <button
             type="button"
             disabled={exportState === 'busy'}
@@ -179,7 +257,7 @@ export function GarageModal({
                 setExportState('idle');
               }
             }}
-            title="Aktif aracı PBR materyalleriyle Blender için .glb olarak indir"
+            title="Aktif aracı ve ses sistemini PBR materyalleriyle Blender için .glb olarak indir"
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-sky-500/45 text-sky-200 text-xs font-semibold cursor-pointer hover:brightness-110 disabled:opacity-60 shadow-lg"
             style={{ backgroundColor: 'rgba(12, 74, 110, 0.88)' }}
           >
@@ -218,7 +296,57 @@ export function GarageModal({
         </div>
       </div>
 
-      {/* Compact Top-Left Selected Truck Spec Card (keeps center 3D model completely unobstructed!) */}
+      {/* Interior Walk-In Floating Controls (visible when inside cabin/bus!) */}
+      {viewMode === 'interior' && (
+        <div
+          className="pointer-events-auto absolute top-20 right-4 z-10 p-2.5 rounded-xl border border-fuchsia-400/35 shadow-2xl flex flex-col items-center gap-1.5"
+          style={{ backgroundColor: 'rgba(13, 18, 26, 0.90)' }}
+        >
+          <div className="text-[10px] font-bold uppercase tracking-wider text-fuchsia-300">
+            İç Mekan Gezintisi
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            <div />
+            <button
+              type="button"
+              onClick={() => showroomRef.current?.stepInterior(1, 0)}
+              aria-label="İleri Yürü"
+              className="w-8 h-8 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+            >
+              <ArrowUp className="w-4 h-4" />
+            </button>
+            <div />
+            <button
+              type="button"
+              onClick={() => showroomRef.current?.stepInterior(0, -1)}
+              aria-label="Sola Adım"
+              className="w-8 h-8 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => showroomRef.current?.stepInterior(-1, 0)}
+              aria-label="Geri Yürü"
+              className="w-8 h-8 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+            >
+              <ArrowDown className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => showroomRef.current?.stepInterior(0, 1)}
+              aria-label="Sağa Adım"
+              className="w-8 h-8 rounded bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+            >
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="text-[9px] text-slate-400">Ekrana dokunup etrafa bak</div>
+        </div>
+      )}
+
+      {/* Compact Top-Left Selected Truck Spec Card (hidden on tiny viewports when inside cabin so sound system stays clear!) */}
+      {viewMode === 'exterior' && (
       <div
         className="pointer-events-auto absolute top-20 left-4 z-10 w-[264px] sm:w-[290px] max-w-[calc(100vw-2rem)] p-3.5 rounded-xl border border-white/15 shadow-2xl space-y-2.5"
         style={{ backgroundColor: 'rgba(13, 18, 26, 0.90)' }}
@@ -312,6 +440,7 @@ export function GarageModal({
           </button>
         )}
       </div>
+      )}
 
       {/* Collapsible Bottom Control Dock */}
       <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-10 w-[min(1040px,96vw)] flex flex-col items-center">
@@ -363,6 +492,18 @@ export function GarageModal({
                 >
                   <Wrench className="w-3.5 h-3.5" />
                   Modifiye, Motor &amp; Süspansiyon
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenSound}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border cursor-pointer ${
+                    tab === 'sound'
+                      ? 'bg-fuchsia-500/24 border-fuchsia-400/75 text-fuchsia-100'
+                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+                  }`}
+                >
+                  <Speaker className="w-3.5 h-3.5" />
+                  Ses Sistemleri ({SOUND_SYSTEM_CATALOG.length})
                 </button>
                 {tab === 'dealer' && (
                   <div className="flex items-center gap-1 ml-1 pl-2 border-l border-white/10">
@@ -678,6 +819,218 @@ export function GarageModal({
                           );
                         })}
                       </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Tab 3: 300-Model Blender-PBR Sound System Store + Quick Bass & DSP Settings */}
+            {tab === 'sound' && (
+              <div className="p-3 space-y-2.5 max-h-[42vh] overflow-y-auto sim-scroll">
+                {!isOwned ? (
+                  <div className="text-xs text-amber-200 flex items-center justify-between gap-3 py-2">
+                    <span>
+                      Ses sistemi kurmak için önce bu aracı satın al veya garajdaki aracına geç.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTruckId(save.activeTruckId)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-xs font-semibold shrink-0 cursor-pointer"
+                    >
+                      Aktif Aracıma Dön
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {/* Search, Categories & Quick Bass Settings Toggle */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="relative flex-1 min-w-[180px] max-w-xs">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={soundSearch}
+                          onChange={(e) => setSoundSearch(e.target.value)}
+                          placeholder="Marka, model, watt, inç ara..."
+                          className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-white/6 border border-white/12 text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-fuchsia-400/70"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {SOUND_SYSTEM_CATEGORIES.map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => setSoundCategory(cat.id)}
+                            className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer border ${
+                              soundCategory === cat.id
+                                ? 'bg-fuchsia-500/25 border-fuchsia-400/70 text-fuchsia-100'
+                                : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowSoundSettings((s) => !s)}
+                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+                            showSoundSettings
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                              : 'bg-white/8 hover:bg-white/14 border-white/15 text-slate-200'
+                          }`}
+                        >
+                          <Sliders className="w-3.5 h-3.5" />
+                          Bass &amp; Ses Ayarları
+                        </button>
+                        {installedSoundId && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectSoundSystem(previewTruck.id, null)}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-500/18 hover:bg-rose-500/28 border border-rose-400/45 text-[11px] font-semibold text-rose-200 cursor-pointer"
+                          >
+                            Sök
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Inline Bass / EQ / LED Quick Settings Drawer */}
+                    {showSoundSettings && (
+                      <div className="rounded-xl bg-white/5 border border-fuchsia-400/35 p-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <label className="text-[11px] space-y-1">
+                          <div className="flex justify-between">
+                            <span className="text-fuchsia-300 font-semibold">Bass Boost</span>
+                            <span className="font-mono-num text-slate-200">
+                              {soundSettings.bassGainDb >= 0 ? '+' : ''}{soundSettings.bassGainDb} dB
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-6}
+                            max={15}
+                            value={soundSettings.bassGainDb}
+                            onChange={(e) =>
+                              onChangeSoundSettings({ ...soundSettings, bassGainDb: Number(e.target.value) })
+                            }
+                            className="w-full accent-fuchsia-500 cursor-pointer"
+                          />
+                        </label>
+                        <label className="text-[11px] space-y-1">
+                          <div className="flex justify-between">
+                            <span className="text-amber-300 font-semibold">Sub Frekans</span>
+                            <span className="font-mono-num text-slate-200">{soundSettings.subFreqHz} Hz</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={35}
+                            max={120}
+                            value={soundSettings.subFreqHz}
+                            onChange={(e) =>
+                              onChangeSoundSettings({ ...soundSettings, subFreqHz: Number(e.target.value) })
+                            }
+                            className="w-full accent-amber-500 cursor-pointer"
+                          />
+                        </label>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {(
+                            [
+                              { id: 'bass_pulse', label: 'Bass LED' },
+                              { id: 'rainbow', label: 'RGB' },
+                              { id: 'solid', label: 'Sabit' },
+                              { id: 'off', label: 'LED Yok' },
+                            ] as Array<{ id: SoundSystemLedMode; label: string }>
+                          ).map((lm) => (
+                            <button
+                              key={lm.id}
+                              type="button"
+                              onClick={() => onChangeSoundSettings({ ...soundSettings, ledMode: lm.id })}
+                              className={`px-2 py-1 rounded text-[10px] font-semibold border cursor-pointer ${
+                                soundSettings.ledMode === lm.id
+                                  ? 'bg-fuchsia-500/25 border-fuchsia-400 text-fuchsia-100'
+                                  : 'bg-white/5 border-white/10 text-slate-300'
+                              }`}
+                            >
+                              {lm.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 300 Sound Systems Catalog Grid (Horizontal Scrollable Showcase Strip) */}
+                    <div className="text-[11px] text-slate-400 flex items-center justify-between">
+                      <span>
+                        Gösterilen: <strong className="text-slate-200">{filteredSoundSystems.length}</strong> / {SOUND_SYSTEM_CATALOG.length} sistem
+                        {activeSoundSpec && (
+                          <span className="ml-2 text-fuchsia-300">
+                            · Takılı: <strong>{activeSoundSpec.name}</strong> ({activeSoundSpec.rmsWatts}W RMS)
+                          </span>
+                        )}
+                      </span>
+                      <span className="hidden sm:inline text-slate-400">
+                        Blender PBR Karbon / Kevlar / Alüminyum
+                      </span>
+                    </div>
+
+                    <div className="flex gap-2 overflow-x-auto pb-1.5 sim-scroll">
+                      {filteredSoundSystems.map((snd) => {
+                        const ownedSnd = ownedSoundIds.includes(snd.id);
+                        const activeSnd = installedSoundId === snd.id;
+                        const canAfford = isVipMoney(save.money) || save.money >= snd.price;
+                        return (
+                          <button
+                            key={snd.id}
+                            type="button"
+                            disabled={!ownedSnd && !canAfford}
+                            onClick={() => onSelectSoundSystem(previewTruck.id, snd.id)}
+                            title={snd.description}
+                            className={`shrink-0 w-[206px] p-2.5 rounded-lg border text-left transition-colors ${
+                              activeSnd
+                                ? 'bg-fuchsia-500/22 border-fuchsia-400 text-slate-50 cursor-pointer'
+                                : ownedSnd || canAfford
+                                ? 'bg-white/5 hover:bg-white/10 border-white/12 text-slate-200 cursor-pointer'
+                                : 'bg-white/4 border-white/8 text-slate-500 cursor-not-allowed'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5 mb-1">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-fuchsia-300 truncate">
+                                {snd.brand}
+                              </span>
+                              <span
+                                className="w-3 h-3 rounded-full border border-white/40 shrink-0"
+                                style={{ backgroundColor: snd.ledHex }}
+                              />
+                            </div>
+                            <div className="text-xs font-bold truncate leading-tight">
+                              {snd.name}
+                            </div>
+                            <div className="mt-1 text-[10px] font-mono-num text-slate-300 flex items-center justify-between">
+                              <span>{snd.rmsWatts}W RMS</span>
+                              <span>
+                                {snd.subCount}x{snd.subInch}&quot; · {snd.ampCount} Amfi
+                              </span>
+                            </div>
+                            <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono-num">
+                              {activeSnd ? (
+                                <span className="text-emerald-300 font-bold">Takılı ✓</span>
+                              ) : ownedSnd ? (
+                                <span className="text-sky-300 font-semibold">Envanterde · Tak</span>
+                              ) : (
+                                <span className="text-amber-300 font-semibold">
+                                  Satın Al · {formatMoneyTRY(snd.price)}
+                                </span>
+                              )}
+                              <span className="text-[9px] text-slate-400">
+                                {snd.slot === 'overhead_bar' ? 'Tavan' : 'Kabin'}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </>
                 )}

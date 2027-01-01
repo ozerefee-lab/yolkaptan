@@ -1,5 +1,6 @@
 import type {
   DriverAppearance,
+  FreightJob,
   PublicRoomSummary,
   RemotePlayerState,
   RoomChatMessage,
@@ -27,6 +28,7 @@ export interface LocalPlayerBroadcast {
   brake: boolean;
   leftSignal: boolean;
   rightSignal: boolean;
+  hornActive?: boolean;
   onFoot?: boolean;
   driverX?: number;
   driverZ?: number;
@@ -61,6 +63,14 @@ export type CallSignalMessage =
   | { type: 'call:hangup'; fromId: string; fromName: string }
   | { type: 'call:unavailable'; toId: string };
 
+export interface ConvoyHornEvent {
+  fromId: string;
+  fromName: string;
+  truckId: string;
+  x: number;
+  z: number;
+}
+
 export interface MultiplayerCallbacks {
   onStatusChange: (
     status: MultiplayerStatus,
@@ -74,6 +84,7 @@ export interface MultiplayerCallbacks {
   onRoomInfoChange?: (roomInfo: RoomInfo | null) => void;
   onChatHistory?: (messages: RoomChatMessage[]) => void;
   onChatMessage?: (message: RoomChatMessage) => void;
+  onConvoyHorn?: (event: ConvoyHornEvent) => void;
   onError?: (message: string, code?: string) => void;
   onCallSignal?: (signal: CallSignalMessage) => void;
 }
@@ -245,12 +256,24 @@ export class MultiplayerClient {
     }
   }
 
-  public sendChat(text: string): boolean {
+  public sendChat(text: string, channel: 'chat' | 'radio' = 'chat'): boolean {
     const clean = text.trim().slice(0, 160);
     if (!clean || !this.ws || this.ws.readyState !== WebSocket.OPEN || !this.selfId) {
       return false;
     }
-    this.ws.send(JSON.stringify({ type: 'chat', text: clean }));
+    this.ws.send(JSON.stringify({ type: 'chat', text: clean, channel }));
+    return true;
+  }
+
+  public sendConvoyHorn(x: number, z: number, truckId: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.selfId) return false;
+    this.ws.send(JSON.stringify({ type: 'convoy:horn', x, z, truckId }));
+    return true;
+  }
+
+  public sendConvoyJob(job: FreightJob | null): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.selfId) return false;
+    this.ws.send(JSON.stringify({ type: 'convoy:job', job }));
     return true;
   }
 
@@ -528,6 +551,17 @@ export class MultiplayerClient {
         const msg = data.message as RoomChatMessage | undefined;
         if (msg && msg.id) {
           this.callbacks.onChatMessage?.(msg);
+        }
+      } else if (type === 'convoy:horn') {
+        const fromId = typeof data.fromId === 'string' ? data.fromId : '';
+        if (fromId && fromId !== this.selfId) {
+          this.callbacks.onConvoyHorn?.({
+            fromId,
+            fromName: typeof data.fromName === 'string' ? data.fromName : 'Konvoy Şoförü',
+            truckId: typeof data.truckId === 'string' ? data.truckId : 'toros-420',
+            x: typeof data.x === 'number' ? data.x : 0,
+            z: typeof data.z === 'number' ? data.z : 0,
+          });
         }
       } else if (type === 'left') {
         this.selfId = null;

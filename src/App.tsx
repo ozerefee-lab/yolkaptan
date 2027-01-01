@@ -51,6 +51,7 @@ import {
 } from './game/multiplayer';
 import {
   VIP_UNLIMITED_MONEY,
+  buyOrSelectSoundSystem,
   calculateDeliverySummary,
   formatMoneyTRY,
   isVipMoney,
@@ -61,6 +62,7 @@ import {
   toggleOrBuyAccessory,
   upgradeTruckEngine,
 } from './game/economy';
+import { DEFAULT_SOUND_SYSTEM_SETTINGS, getSoundSystemById } from './game/soundSystems';
 import { TruckSimEngine } from './game/engine';
 import { SocialClient } from './game/socialClient';
 import type {
@@ -80,6 +82,7 @@ import type {
   RoomInfo,
   SaveData,
   SocialProfile,
+  SoundSystemSettings,
   SuspensionSettings,
   TimeOfDay,
   TouchInputState,
@@ -149,6 +152,7 @@ const INITIAL_HUD: HudSnapshot = {
   nextPrayerTime: '13:08',
   ezanActive: false,
   ezanPrayerName: '',
+  trafficEnabled: true,
 };
 
 const INITIAL_CALL_STATE: CallSnapshot = {
@@ -209,6 +213,7 @@ export default function App() {
   const [activeCustomIdx, setActiveCustomIdx] = useState(0);
   const [spotifyItem, setSpotifyItem] = useState<SpotifyEmbedItem | null>(null);
   const [spotifyCompact, setSpotifyCompact] = useState(false);
+  const [garageInitialTab, setGarageInitialTab] = useState<'dealer' | 'customize' | 'sound'>('dealer');
 
   const [touchEnabled, setTouchEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -225,6 +230,8 @@ export default function App() {
     return p ? p.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) : '';
   });
   const [mpSelfId, setMpSelfId] = useState<string | null>(null);
+  const mpSelfIdRef = useRef<string | null>(null);
+  mpSelfIdRef.current = mpSelfId;
   const [mpRoomInfo, setMpRoomInfo] = useState<RoomInfo | null>(null);
   const [mpChatMessages, setMpChatMessages] = useState<RoomChatMessage[]>([]);
   const [mpError, setMpError] = useState<string | null>(null);
@@ -426,6 +433,28 @@ export default function App() {
         onNotice: (message) => {
           showToast(message);
         },
+        onPenaltyOrFee: (kind, amountTry, label) => {
+          const vip = isVipMoney(saveRef.current.money);
+          if (!vip && amountTry > 0) {
+            setSave((prev) => ({
+              ...prev,
+              money: Math.max(0, prev.money - amountTry),
+            }));
+          }
+          const prefix = kind === 'radar' ? '🚓' : kind === 'redlight' ? '🚦' : '🛃';
+          showToast(
+            vip
+              ? `${prefix} ${label} (VIP Ücretsiz)`
+              : `${prefix} ${label}: -${formatMoneyTRY(amountTry)}`
+          );
+        },
+        onHornTriggered: () => {
+          const eng = engineRef.current;
+          if (eng && mpClientRef.current?.getStatus() === 'connected') {
+            const b = eng.getBroadcastState(driverNameRef.current);
+            mpClientRef.current.sendConvoyHorn(b.x, b.z, b.truckId);
+          }
+        },
         onBoardWorldVehicle: (_truckId, _paint, vehicleName, isOwnOriginal) => {
           if (!isOwnOriginal) {
             showToast(`${vehicleName} direksiyonuna geçildi!`);
@@ -472,6 +501,15 @@ export default function App() {
           const next = [...prev, message];
           return next.length > 40 ? next.slice(next.length - 40) : next;
         });
+        if (
+          screenRef.current === 'playing' &&
+          (message.channel === 'radio' || (!message.system && message.senderId !== mpSelfIdRef.current))
+        ) {
+          engineRef.current?.playCbRadioChirp();
+        }
+      },
+      onConvoyHorn: (event) => {
+        engineRef.current?.handleRemoteConvoyHorn(event);
       },
       onError: (msg) => {
         setMpError(msg);
@@ -575,6 +613,11 @@ export default function App() {
       saveRef.current.truckSuspensions?.[initTruckId] ?? { height: 'normal', stiffness: 'balanced' }
     );
     engine.setDriverAppearance(saveRef.current.driverAppearance ?? DEFAULT_DRIVER_APPEARANCE);
+    const initSoundSpec = getSoundSystemById(saveRef.current.truckSoundSystems?.[initTruckId]);
+    const initSoundSettings = saveRef.current.soundSystemSettings ?? DEFAULT_SOUND_SYSTEM_SETTINGS;
+    engine.setSoundSystem(initSoundSpec, initSoundSettings);
+    engine.setBassPulseProvider(() => musicRef.current?.getBassEnergy() ?? 0);
+    musicRef.current?.applySoundSystemSettings(initSoundSettings, initSoundSpec);
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
       engine.setScreenState('playing');
@@ -756,6 +799,10 @@ export default function App() {
     engineRef.current?.setSuspensionSettings(
       sourceSave.truckSuspensions?.[truckId] ?? { height: 'normal', stiffness: 'balanced' }
     );
+    const sndSpec = getSoundSystemById(sourceSave.truckSoundSystems?.[truckId]);
+    const sndSettings = sourceSave.soundSystemSettings ?? DEFAULT_SOUND_SYSTEM_SETTINGS;
+    engineRef.current?.setSoundSystem(sndSpec, sndSettings);
+    musicRef.current?.applySoundSystemSettings(sndSettings, sndSpec);
   };
 
   const commitSave = useCallback((nextSave: SaveData) => {
@@ -875,6 +922,40 @@ export default function App() {
       engineRef.current?.setSuspensionSettings(nextSusp);
     }
   }, [commitSave]);
+
+  const handleSelectSoundSystem = useCallback(
+    (truckId: string, systemId: string | null) => {
+      const res = buyOrSelectSoundSystem(saveRef.current, truckId, systemId);
+      if (!res.ok) {
+        showToast('Bu ses sistemi için yeterli bakiyeniz yok');
+        return;
+      }
+      commitSave(res.nextSave);
+      const spec = getSoundSystemById(res.installedId);
+      const settings = res.nextSave.soundSystemSettings ?? DEFAULT_SOUND_SYSTEM_SETTINGS;
+      if (truckId === res.nextSave.activeTruckId) {
+        engineRef.current?.setSoundSystem(spec, settings);
+        musicRef.current?.applySoundSystemSettings(settings, spec);
+      }
+      showToast(spec ? `${spec.name} (${spec.rmsWatts}W) takıldı!` : 'Ses sistemi çıkarıldı');
+    },
+    [commitSave, showToast]
+  );
+
+  const handleChangeSoundSettings = useCallback(
+    (nextSettings: SoundSystemSettings) => {
+      const cur = saveRef.current;
+      const nextSave: SaveData = {
+        ...cur,
+        soundSystemSettings: nextSettings,
+      };
+      commitSave(nextSave);
+      const activeSpec = getSoundSystemById(cur.truckSoundSystems?.[cur.activeTruckId]);
+      engineRef.current?.setSoundSystemSettings(nextSettings);
+      musicRef.current?.applySoundSystemSettings(nextSettings, activeSpec);
+    },
+    [commitSave]
+  );
 
   const handleCycleSuspension = useCallback(() => {
     const nextHeight = engineRef.current?.cycleSuspensionHeight();
@@ -1068,14 +1149,32 @@ export default function App() {
     });
   }, [handleWheelSettingsChange]);
 
-  const handleAcceptJob = (job: FreightJob) => {
+  const startJobLocally = useCallback((job: FreightJob, shareWithConvoy: boolean) => {
     setActiveJob(job);
     setModal('none');
     setScreen('playing');
     engineRef.current?.startJob(job);
     engineRef.current?.setScreenState('playing');
+    if (shareWithConvoy && mpClientRef.current?.getStatus() === 'connected') {
+      mpClientRef.current.sendConvoyJob(job);
+    }
     showToast(`Görev başladı: ${job.cargoName}`);
+  }, [showToast]);
+
+  const handleAcceptJob = (job: FreightJob) => {
+    startJobLocally(job, true);
   };
+
+  const handleAcceptConvoyJob = useCallback((job: FreightJob) => {
+    startJobLocally(job, false);
+  }, [startJobLocally]);
+
+  const handleShareActiveJob = useCallback(() => {
+    const job = activeJobRef.current;
+    if (!job || mpClientRef.current?.getStatus() !== 'connected') return;
+    mpClientRef.current.sendConvoyJob(job);
+    showToast('Yük konvoy odasıyla paylaşıldı!');
+  }, [showToast]);
 
   const handleCancelJob = () => {
     setActiveJob(null);
@@ -1113,6 +1212,21 @@ export default function App() {
   const handleHorn = useCallback((active: boolean) => engineRef.current?.setHorn(active), []);
   const handleToggleLights = useCallback(() => engineRef.current?.toggleHeadlights(), []);
   const handleToggleHandbrake = useCallback(() => engineRef.current?.toggleHandbrake(), []);
+  const handleToggleTraffic = useCallback(() => {
+    const next = saveRef.current.wheelSettings.trafficEnabled === false;
+    handleWheelSettingsChange({
+      ...saveRef.current.wheelSettings,
+      trafficEnabled: next,
+    });
+    showToast(next ? 'Trafik Sistemi Açıldı' : 'Trafik Sistemi Kapatıldı');
+  }, [handleWheelSettingsChange, showToast]);
+
+  const handleToggleBusDoors = useCallback(() => engineRef.current?.toggleBusDoors(), []);
+  const handleSendCbRadio = useCallback((text: string) => {
+    if (mpClientRef.current?.getStatus() !== 'connected') return;
+    mpClientRef.current.sendChat(text, 'radio');
+    engineRef.current?.playCbRadioChirp();
+  }, []);
 
   const handleSelectSpotify = (item: SpotifyEmbedItem | null) => {
     setSpotifyItem(item);
@@ -1327,6 +1441,8 @@ export default function App() {
           onChangeTimeOfDay={handleQuickTimeOfDay}
           onChangeWeather={handleQuickWeather}
           onChangeUpscaleMode={handleQuickUpscaleMode}
+          trafficEnabled={save.wheelSettings.trafficEnabled !== false}
+          onToggleTraffic={handleToggleTraffic}
         />
       )}
 
@@ -1375,6 +1491,14 @@ export default function App() {
             remotePlayers={remotePlayers}
             wheelRotationDeg={save.wheelSettings.steeringRotationDeg}
             onBoardPassengers={() => engineRef.current?.boardPassengers()}
+            onToggleBusDoors={handleToggleBusDoors}
+            convoyJob={mpRoomInfo?.activeConvoyJob ?? null}
+            onAcceptConvoyJob={handleAcceptConvoyJob}
+            onShareActiveJob={handleShareActiveJob}
+            mpChatMessages={mpChatMessages}
+            onSendCbRadio={handleSendCbRadio}
+            selfMpId={mpSelfId}
+            onToggleTraffic={handleToggleTraffic}
           />
           {touchEnabled && (
             <TouchControls
@@ -1432,7 +1556,12 @@ export default function App() {
       {modal === 'garage' && (
         <GarageModal
           save={save}
-          onClose={closeModal}
+          initialTab={garageInitialTab}
+          bassPulseProvider={() => musicRef.current?.getBassEnergy() ?? 0}
+          onClose={() => {
+            setGarageInitialTab('dealer');
+            closeModal();
+          }}
           onSelectTruck={handleSelectTruck}
           onBuyTruck={handleBuyTruck}
           onChangePaint={handleChangePaint}
@@ -1440,6 +1569,8 @@ export default function App() {
           onToggleAccessory={handleToggleAccessory}
           onUpgradeEngine={handleUpgradeEngine}
           onChangeSuspension={handleChangeSuspension}
+          onSelectSoundSystem={handleSelectSoundSystem}
+          onChangeSoundSettings={handleChangeSoundSettings}
           onRepairRefuel={() => {
             engineRef.current?.repairAndRefuel();
             showToast('Bakım ve yakıt ikmali tamamlandı');
@@ -1543,6 +1674,13 @@ export default function App() {
           customTracks={customTracks}
           activeCustomIdx={activeCustomIdx}
           spotifyItem={spotifyItem}
+          activeSoundSystem={getSoundSystemById(save.truckSoundSystems?.[save.activeTruckId])}
+          soundSettings={save.soundSystemSettings ?? DEFAULT_SOUND_SYSTEM_SETTINGS}
+          onChangeSoundSettings={handleChangeSoundSettings}
+          onOpenSoundShop={() => {
+            setGarageInitialTab('sound');
+            openModal('garage');
+          }}
           onSelectSpotify={handleSelectSpotify}
           onTogglePlay={handleToggleMusicPlay}
           onSelectGenre={handleSelectMusicGenre}

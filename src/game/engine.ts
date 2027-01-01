@@ -126,6 +126,8 @@ import type {
   NearStationInfo,
   RemotePlayerState,
   ShadowQuality,
+  SoundSystemSettings,
+  SoundSystemSpec,
   SuspensionHeightMode,
   SuspensionSettings,
   SuspensionState,
@@ -137,6 +139,7 @@ import type {
   WeatherType,
   WheelSettings,
 } from './types';
+import { DEFAULT_SOUND_SYSTEM_SETTINGS } from './soundSystems';
 import {
   BOSPHORUS_BRIDGE_END_T,
   BOSPHORUS_BRIDGE_START_T,
@@ -360,6 +363,7 @@ interface RemoteTruckEntry {
   curDriverYaw: number;
   walkPhase: number;
   wheelAngle: number;
+  hornFlashTimer: number;
   lastLabelKey: string;
 }
 
@@ -412,6 +416,8 @@ export interface EngineCallbacks {
   onRequestModalPause?: () => void;
   onCameraChanged?: (mode: CameraMode) => void;
   onNotice?: (message: string) => void;
+  onPenaltyOrFee?: (kind: 'toll' | 'radar' | 'redlight', amountTry: number, label: string) => void;
+  onHornTriggered?: () => void;
   onBoardWorldVehicle?: (truckId: string, paintHex: string, vehicleName: string, isOwnOriginal: boolean) => void;
   onStateSyncRequest?: () => void;
 }
@@ -544,10 +550,114 @@ export class TruckSimEngine {
   private prevThrottle = 0;
   private lastAppliedShadowQ: ShadowQuality | null = null;
   private kahvehanePositions: Array<{ x: number; z: number }> = [];
+  private restStopPositions: Array<{ x: number; z: number }> = [];
   public passengerCount = 0;
   public maxPassengers = 42;
   private busSeatedPassengers: BuiltDriverRig[] = [];
   private nearBusStop = false;
+  private busDoorsOpen = false;
+  private busDoorAnim = 0;
+  private boardingWalkers: Array<{
+    rig: BuiltDriverRig;
+    startX: number;
+    targetX: number;
+    startZ: number;
+    targetZ: number;
+    progress: number;
+    delay: number;
+    walkPhase: number;
+  }> = [];
+
+  private tollGates: Array<{
+    segmentId: string;
+    t: number;
+    x: number;
+    z: number;
+    fwdX: number;
+    fwdZ: number;
+    leftArm: THREE.Group;
+    rightArm: THREE.Group;
+    lampMat: THREE.MeshStandardMaterial;
+    liftLeft: number;
+    liftRight: number;
+    passedCooldown: number;
+    paidRecentlyTimer: number;
+  }> = [];
+
+  private trafficSignals: Array<{
+    segmentId: string;
+    t: number;
+    x: number;
+    z: number;
+    fwdX: number;
+    fwdZ: number;
+    phaseOffset: number;
+    state: 'green' | 'yellow' | 'red';
+    redMats: THREE.MeshStandardMaterial[];
+    yellowMats: THREE.MeshStandardMaterial[];
+    greenMats: THREE.MeshStandardMaterial[];
+    prevAlong: number;
+    violationCooldown: number;
+  }> = [];
+
+  private policeRadars: Array<{
+    segmentId: string;
+    t: number;
+    x: number;
+    z: number;
+    speedLimitKmh: number;
+    redStrobeMat: THREE.MeshStandardMaterial;
+    blueStrobeMat: THREE.MeshStandardMaterial;
+    cooldown: number;
+    finedRecentlyTimer: number;
+  }> = [];
+
+  private hudPoliceRadarAlert: HudSnapshot['policeRadarAlert'] = null;
+  private hudTrafficLightAhead: HudSnapshot['trafficLightAhead'] = null;
+  private hudTollPlazaAhead: HudSnapshot['tollPlazaAhead'] = null;
+
+  private cargoLoaderGroup: THREE.Group | null = null;
+  private cargoLoaderFork: THREE.Group | null = null;
+  private loadingSeqTimer = 0;
+  private loadingSeqTotal = 2.6;
+  private currentSoundSystem: SoundSystemSpec | null = null;
+  private currentSoundSettings: SoundSystemSettings = { ...DEFAULT_SOUND_SYSTEM_SETTINGS };
+  private bassPulseProvider: (() => number) | null = null;
+
+  public toggleBusDoors(): boolean {
+    if (this.currentTruckSpec.vehicleType !== 'bus' || this.onFoot) return false;
+    return this.setBusDoorsOpen(!this.busDoorsOpen);
+  }
+
+  public playCbRadioChirp(): void {
+    this.audio.playCbRadioChirp();
+  }
+
+  public setBusDoorsOpen(open: boolean): boolean {
+    if (this.currentTruckSpec.vehicleType !== 'bus') return false;
+    if (this.busDoorsOpen === open) return this.busDoorsOpen;
+    this.busDoorsOpen = open;
+    this.audio.playDoorPneumatic(open);
+    this.callbacks.onNotice?.(open ? 'Otobüs Kapıları Açıldı' : 'Otobüs Kapıları Kapandı');
+    return this.busDoorsOpen;
+  }
+
+  private clearBusPassengers(): void {
+    for (const rig of this.busSeatedPassengers) {
+      this.truckRig.root.remove(rig.root);
+      rig.dispose();
+    }
+    this.busSeatedPassengers = [];
+    for (const w of this.boardingWalkers) {
+      this.truckRig.root.remove(w.rig.root);
+      w.rig.dispose();
+    }
+    this.boardingWalkers = [];
+    this.passengerCount = 0;
+    this.busDoorsOpen = false;
+    this.busDoorAnim = 0;
+    this.truckRig.setBusDoorsOpen?.(0);
+  }
 
   public boardPassengers(): boolean {
     if (this.onFoot) return false;
@@ -556,6 +666,10 @@ export class TruckSimEngine {
       return false;
     }
     const isBus = this.currentTruckSpec.vehicleType === 'bus';
+    if (isBus && !this.busDoorsOpen) {
+      this.busDoorsOpen = true;
+      this.audio.playDoorPneumatic(true);
+    }
     const capacityToAdd = isBus ? 14 : 3;
     const added = Math.min(this.maxPassengers - this.passengerCount, capacityToAdd);
     if (added <= 0) return false;
@@ -564,19 +678,49 @@ export class TruckSimEngine {
     this.audio.playDeliveryFanfare();
     this.callbacks.onNotice?.(`+${added} Yolcu Otobüse Bindi! (Toplam Yolcu: ${this.passengerCount}/${this.maxPassengers})`);
 
-    for (let i = 0; i < added && this.busSeatedPassengers.length < this.maxPassengers; i++) {
+    const bodyLen = this.currentTruckSpec.bodyLength ?? 13.0;
+    const bodyW = this.currentTruckSpec.cabWidth;
+    const frontDoorZ = bodyLen * 0.5 - 1.28;
+    const curbX = -bodyW * 0.5 - 0.12;
+    const walkerCount = isBus ? Math.min(4, added) : 0;
+    const immediateSeats = added - walkerCount;
+
+    for (let i = 0; i < immediateSeats && this.busSeatedPassengers.length < this.maxPassengers; i++) {
+      this.seatBusPassengerNow(randomDriverAppearance());
+    }
+    for (let w = 0; w < walkerCount; w++) {
       const rig = buildDriverCharacterMesh(randomDriverAppearance());
-      const seatIndex = this.busSeatedPassengers.length;
-      const row = Math.floor(seatIndex / 2);
-      const side = seatIndex % 2 === 0 ? -0.58 : 0.58;
-      const localZ = 3.2 - row * 0.85;
-      rig.root.position.set(side, 0.42, localZ);
-      rig.root.rotation.y = side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-      animateDriverRig(rig, { phase: 0, speedRatio: 0, sitting: true, idleTime: 0 });
+      const sx = curbX - 2.4 - w * 0.85;
+      const sz = frontDoorZ - 0.4 - w * 0.45;
+      rig.root.position.set(sx, 0.08, sz);
+      rig.root.rotation.y = Math.PI * 0.5;
       this.truckRig.root.add(rig.root);
-      this.busSeatedPassengers.push(rig);
+      this.boardingWalkers.push({
+        rig,
+        startX: sx,
+        targetX: curbX + 0.55,
+        startZ: sz,
+        targetZ: frontDoorZ,
+        progress: 0,
+        delay: w * 0.35,
+        walkPhase: w * 1.1,
+      });
     }
     return true;
+  }
+
+  private seatBusPassengerNow(appearance: DriverAppearance): void {
+    if (this.busSeatedPassengers.length >= this.maxPassengers) return;
+    const rig = buildDriverCharacterMesh(appearance);
+    const seatIndex = this.busSeatedPassengers.length;
+    const row = Math.floor(seatIndex / 2);
+    const side = seatIndex % 2 === 0 ? -0.58 : 0.58;
+    const localZ = 3.2 - row * 0.85;
+    rig.root.position.set(side, 0.42, localZ);
+    rig.root.rotation.y = side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+    animateDriverRig(rig, { phase: 0, speedRatio: 0, sitting: true, idleTime: 0 });
+    this.truckRig.root.add(rig.root);
+    this.busSeatedPassengers.push(rig);
   }
   private schoolPositions: Array<{ x: number; z: number }> = [];
   private schoolFlags: THREE.Mesh[] = [];
@@ -665,6 +809,7 @@ export class TruckSimEngine {
   private hazards = false;
   private handbrakeToggle = false;
   private hornActive = false;
+  private wasHornBroadcast = false;
   private wipersOn = false;
   private wiperPhase = 0;
   private beaconsOn = false;
@@ -1005,6 +1150,44 @@ export class TruckSimEngine {
     });
     this.deliveryMarkerGroup.visible = false;
     this.scene.add(this.deliveryMarkerGroup);
+
+    // Reusable dockside forklift & cargo pallet loader (hidden until freight hookup)
+    const loaderG = new THREE.Group();
+    const forkYellow = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4, metalness: 0.35 });
+    const forkDark = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65, metalness: 0.3 });
+    const crateWood = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.85 });
+    const forkBody = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.15, 2.0), forkYellow);
+    forkBody.position.set(0, 0.72, 0);
+    loaderG.add(forkBody);
+    const mastL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.9, 0.16), forkDark);
+    mastL.position.set(-0.42, 1.5, 1.05);
+    loaderG.add(mastL);
+    const mastR = mastL.clone();
+    mastR.position.x = 0.42;
+    loaderG.add(mastR);
+    [-0.45, 0.45].forEach((wx) => {
+      [-0.65, 0.65].forEach((wz) => {
+        const fw = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.2, 10), forkDark);
+        fw.rotation.z = Math.PI / 2;
+        fw.position.set(wx * 1.35, 0.28, wz);
+        loaderG.add(fw);
+      });
+    });
+    const forkLiftGroup = new THREE.Group();
+    const prongL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 1.25), forkDark);
+    prongL.position.set(-0.35, 0.45, 1.65);
+    forkLiftGroup.add(prongL);
+    const prongR = prongL.clone();
+    prongR.position.x = 0.35;
+    forkLiftGroup.add(prongR);
+    const palletCrate = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.92, 1.1), crateWood);
+    palletCrate.position.set(0, 0.96, 1.68);
+    forkLiftGroup.add(palletCrate);
+    loaderG.add(forkLiftGroup);
+    loaderG.visible = false;
+    this.scene.add(loaderG);
+    this.cargoLoaderGroup = loaderG;
+    this.cargoLoaderFork = forkLiftGroup;
 
     // Initialize player spawn outside İstanbul heading east toward the Bosphorus Bridge & Kocaeli!
     const spawnSample = getSegmentSampleAtT(BOSPHORUS_SEGMENT_ID, 0.08);
@@ -2842,6 +3025,9 @@ export class TruckSimEngine {
 
     // 6. Iconic 7-Province Turkey Landmarks, Bosphorus Bridge, Mosques, Towers, Fuel & Wash Stations
     this.buildIstanbulLandmarks();
+
+    // 6a-bis. 3-Phase Highway Traffic Signals & Roadside Police Speed Radar Checkpoints
+    this.buildTrafficSignalsAndPoliceRadars();
 
     // 6b. Re-evaluate terrain vertices AFTER all landmarks register flat ground zones so grass NEVER clips through sidewalks or shop floors!
     this.rebuildTerrainHeights();
@@ -5032,9 +5218,62 @@ export class TruckSimEngine {
         tg.add(cap);
       });
 
-      this.mergeStaticGroupByMaterial(tg);
+      // Animated dual HGS toll barrier arms (in tollSkipSet so mergeStaticGroupByMaterial leaves pivots intact)
+      const tollSkipSet = new Set<THREE.Object3D>();
+      const boomLen = ROAD_HALF_WIDTH - 0.72;
+      const boomRedMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 });
+      const boomWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.35 });
+      const statusLampMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 1.4,
+        roughness: 0.2,
+      });
+
+      const makeTollArm = (laneDir: -1 | 1): THREE.Group => {
+        const pivot = new THREE.Group();
+        pivot.position.set(laneDir * 0.62, 1.15, 0);
+        const segs = 4;
+        const segW = boomLen / segs;
+        for (let bi = 0; bi < segs; bi++) {
+          const piece = new THREE.Mesh(
+            new THREE.BoxGeometry(segW, 0.11, 0.11),
+            bi % 2 === 0 ? boomRedMat : boomWhiteMat
+          );
+          piece.position.set(laneDir * (segW * (bi + 0.5)), 0, 0);
+          pivot.add(piece);
+          tollSkipSet.add(piece);
+        }
+        tg.add(pivot);
+        tollSkipSet.add(pivot);
+        return pivot;
+      };
+      const leftArm = makeTollArm(-1);
+      const rightArm = makeTollArm(1);
+
+      const indicatorBulb = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.42, 0.35), statusLampMat);
+      indicatorBulb.position.set(0, 4.95, 0);
+      tg.add(indicatorBulb);
+      tollSkipSet.add(indicatorBulb);
+
+      this.mergeStaticGroupByMaterial(tg, tollSkipSet);
       this.scene.add(tg);
       this.registerMobileCullGroup(tg, s.x, s.z, 460);
+      this.tollGates.push({
+        segmentId: tp.segmentId,
+        t: tp.t,
+        x: s.x,
+        z: s.z,
+        fwdX: Math.sin(s.heading),
+        fwdZ: Math.cos(s.heading),
+        leftArm,
+        rightArm,
+        lampMat: statusLampMat,
+        liftLeft: 0,
+        liftRight: 0,
+        passedCooldown: 0,
+        paidRecentlyTimer: 0,
+      });
       // Toll booth islands + center divider collider (driving lanes stay wide clear!)
       this.addLocalBoxCollider(s.x, s.z, s.heading, -(ROAD_HALF_WIDTH + 1.4), 0, 1.1, 4.1);
       this.addLocalBoxCollider(s.x, s.z, s.heading, 0, 0, 0.65, 4.1);
@@ -5143,6 +5382,7 @@ export class TruckSimEngine {
       this.mergeStaticGroupByMaterial(rg);
       this.scene.add(rg);
       this.registerMobileCullGroup(rg, rx, rz, 460);
+      this.restStopPositions.push({ x: rx, z: rz });
       this.addLocalBoxCollider(rx, rz, s.heading, bldgX, 0, 3.8, 8.2);
 
       // Register pedestrian promenade along the terrace
@@ -5428,6 +5668,214 @@ export class TruckSimEngine {
         rowPlaced = true;
       }
     });
+  }
+
+  private buildTrafficSignalsAndPoliceRadars(): void {
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.6 });
+    const housingMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.3 });
+    const stopLineMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.78 });
+
+    // 1. Synchronized 3-Phase Highway Junction Traffic Signal Gantries
+    const signalDefs: Array<{ segmentId: string; t: number; phaseOffset: number }> = [
+      { segmentId: 'istanbul-kocaeli', t: 0.09, phaseOffset: 0 },
+      { segmentId: 'kocaeli-ankara', t: 0.13, phaseOffset: 6.5 },
+      { segmentId: 'eskisehir-ankara', t: 0.38, phaseOffset: 13.0 },
+      { segmentId: 'tekirdag-istanbul', t: 0.72, phaseOffset: 4.0 },
+      { segmentId: 'bursa-izmir', t: 0.32, phaseOffset: 10.5 },
+    ];
+
+    for (const def of signalDefs) {
+      const s = getSegmentSampleAtT(def.segmentId, def.t);
+      const sg = new THREE.Group();
+      sg.position.set(s.x, 0.08, s.z);
+      sg.rotation.y = s.heading;
+      const skipSet = new Set<THREE.Object3D>();
+
+      // White asphalt stop bars on both lanes
+      [-LANE_OFFSET, LANE_OFFSET].forEach((lx) => {
+        const stopLine = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_HALF_WIDTH - 1.1, 0.55), stopLineMat);
+        stopLine.rotation.x = -Math.PI / 2;
+        stopLine.position.set(lx, 0.03, lx > 0 ? -4.2 : 4.2);
+        sg.add(stopLine);
+      });
+
+      const redMats: THREE.MeshStandardMaterial[] = [];
+      const yellowMats: THREE.MeshStandardMaterial[] = [];
+      const greenMats: THREE.MeshStandardMaterial[] = [];
+
+      ([-1, 1] as const).forEach((side) => {
+        const postX = side * (ROAD_HALF_WIDTH + 1.2);
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 6.2, 8), poleMat);
+        post.position.set(postX, 3.1, 0);
+        sg.add(post);
+
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(ROAD_HALF_WIDTH * 0.9, 0.18, 0.18), poleMat);
+        arm.position.set(side * (ROAD_HALF_WIDTH * 0.55), 5.95, 0);
+        sg.add(arm);
+
+        const box = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.55, 0.42), housingMat);
+        box.position.set(side * LANE_OFFSET, 5.45, 0);
+        sg.add(box);
+
+        const makeLamp = (yOff: number, colHex: number) => {
+          const mat = new THREE.MeshStandardMaterial({
+            color: colHex,
+            emissive: colHex,
+            emissiveIntensity: 0.15,
+            roughness: 0.2,
+          });
+          const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.48, 10), mat);
+          bulb.rotation.x = Math.PI / 2;
+          bulb.position.set(side * LANE_OFFSET, 5.45 + yOff, 0);
+          sg.add(bulb);
+          skipSet.add(bulb);
+          return mat;
+        };
+        redMats.push(makeLamp(0.44, 0xef4444));
+        yellowMats.push(makeLamp(0, 0xf59e0b));
+        greenMats.push(makeLamp(-0.44, 0x22c55e));
+        this.addLocalBoxCollider(s.x, s.z, s.heading, postX, 0, 0.4, 0.4);
+      });
+
+      this.mergeStaticGroupByMaterial(sg, skipSet);
+      this.scene.add(sg);
+      this.registerMobileCullGroup(sg, s.x, s.z, 360);
+      this.trafficSignals.push({
+        segmentId: def.segmentId,
+        t: def.t,
+        x: s.x,
+        z: s.z,
+        fwdX: Math.sin(s.heading),
+        fwdZ: Math.cos(s.heading),
+        phaseOffset: def.phaseOffset,
+        state: 'green',
+        redMats,
+        yellowMats,
+        greenMats,
+        prevAlong: 0,
+        violationCooldown: 0,
+      });
+    }
+
+    // 2. Turkish Highway Police Patrol SUVs & Roadside Speed Radar Checkpoints
+    const radarDefs: Array<{ segmentId: string; t: number; side: 1 | -1; speedLimitKmh: number }> = [
+      { segmentId: 'tekirdag-istanbul', t: 0.42, side: 1, speedLimitKmh: 90 },
+      { segmentId: 'istanbul-kocaeli', t: 0.44, side: -1, speedLimitKmh: 90 },
+      { segmentId: 'kocaeli-ankara', t: 0.50, side: 1, speedLimitKmh: 85 },
+      { segmentId: 'kocaeli-bursa', t: 0.58, side: -1, speedLimitKmh: 90 },
+      { segmentId: 'bursa-izmir', t: 0.62, side: 1, speedLimitKmh: 90 },
+    ];
+
+    const whiteBodyMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.3 });
+    const navyMat = new THREE.MeshStandardMaterial({ color: 0x0f2759, roughness: 0.32, metalness: 0.35 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.12, metalness: 0.7 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.88 });
+    const radarBoxMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.45 });
+    const policeSignMat = new THREE.MeshBasicMaterial({
+      map: createStationSignTexture('POLİS RADAR', 'HIZ KONTROLÜ', '#fef08a', '#0f2759'),
+    });
+    const asphaltMat = new THREE.MeshStandardMaterial({ color: 0x374151, roughness: 0.86 });
+
+    for (const rd of radarDefs) {
+      const s = getSegmentSampleAtT(rd.segmentId, rd.t);
+      const lat = rd.side * (ROAD_HALF_WIDTH + 4.4);
+      const rx = s.x + s.nx * lat;
+      const rz = s.z + s.nz * lat;
+      registerFlatTerrainZone(rx, rz, 14);
+
+      const pg = new THREE.Group();
+      pg.position.set(rx, Math.max(0.06, this.sampleMaxTerrainY(rx, rz, 6)), rz);
+      pg.rotation.y = s.heading;
+      const skipSet = new Set<THREE.Object3D>();
+
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.9, 12.0), asphaltMat);
+      pad.position.set(0, -0.4, 0);
+      pg.add(pad);
+
+      const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.72, 4.7), whiteBodyMat);
+      chassis.position.set(0, 0.68, 0);
+      pg.add(chassis);
+      const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.24, 2.2), navyMat);
+      hoodStripe.position.set(0, 0.74, 1.25);
+      pg.add(hoodStripe);
+      const sideStripe = new THREE.Mesh(new THREE.BoxGeometry(2.09, 0.26, 2.8), navyMat);
+      sideStripe.position.set(0, 0.72, -0.5);
+      pg.add(sideStripe);
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.66, 2.35), whiteBodyMat);
+      cabin.position.set(0, 1.32, -0.35);
+      pg.add(cabin);
+      const windows = new THREE.Mesh(new THREE.BoxGeometry(1.91, 0.50, 2.15), glassMat);
+      windows.position.set(0, 1.34, -0.35);
+      pg.add(windows);
+
+      [-0.96, 0.96].forEach((wx) => {
+        [-1.45, 1.45].forEach((wz) => {
+          const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.26, 10), tireMat);
+          wh.rotation.z = Math.PI / 2;
+          wh.position.set(wx, 0.38, wz);
+          pg.add(wh);
+        });
+      });
+
+      // Roof Red / Blue LED Strobe Lightbar (excluded from merge so strobes flash smoothly!)
+      const redStrobeMat = new THREE.MeshStandardMaterial({
+        color: 0xef4444,
+        emissive: 0xff1e1e,
+        emissiveIntensity: 2.2,
+        roughness: 0.15,
+      });
+      const blueStrobeMat = new THREE.MeshStandardMaterial({
+        color: 0x3b82f6,
+        emissive: 0x2563eb,
+        emissiveIntensity: 0.2,
+        roughness: 0.15,
+      });
+      const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.08, 0.28), housingMat);
+      barBase.position.set(0, 1.69, -0.2);
+      pg.add(barBase);
+      const barRed = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.24), redStrobeMat);
+      barRed.position.set(-0.34, 1.75, -0.2);
+      pg.add(barRed);
+      skipSet.add(barRed);
+      const barBlue = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.24), blueStrobeMat);
+      barBlue.position.set(0.34, 1.75, -0.2);
+      pg.add(barBlue);
+      skipSet.add(barBlue);
+
+      // Tripod Speed Radar Camera & RADAR warning sign beside cruiser
+      const triLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.14, 1.35, 6), housingMat);
+      triLeg.position.set(-rd.side * 1.45, 0.68, 3.2);
+      pg.add(triLeg);
+      const radHead = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.48), radarBoxMat);
+      radHead.position.set(-rd.side * 1.45, 1.45, 3.2);
+      pg.add(radHead);
+      const radPost = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.3, 6), poleMat);
+      radPost.position.set(-rd.side * 1.45, 1.15, -3.8);
+      pg.add(radPost);
+      const radSignF = new THREE.Mesh(new THREE.PlaneGeometry(1.65, 0.72), policeSignMat);
+      radSignF.position.set(-rd.side * 1.45, 2.45, -3.78);
+      pg.add(radSignF);
+      const radSignB = radSignF.clone();
+      radSignB.position.z = -3.82;
+      radSignB.rotation.y = Math.PI;
+      pg.add(radSignB);
+
+      this.mergeStaticGroupByMaterial(pg, skipSet);
+      this.scene.add(pg);
+      this.registerMobileCullGroup(pg, rx, rz, 420);
+      this.addLocalBoxCollider(rx, rz, s.heading, 0, 0, 1.15, 2.45);
+      this.policeRadars.push({
+        segmentId: rd.segmentId,
+        t: rd.t,
+        x: rx,
+        z: rz,
+        speedLimitKmh: rd.speedLimitKmh,
+        redStrobeMat,
+        blueStrobeMat,
+        cooldown: 0,
+        finedRecentlyTimer: 0,
+      });
+    }
   }
 
   private createPersonMesh(shirtHex: number, pantsHex: number, hasVest: boolean, hasCap: boolean): Omit<NpcPerson, 'baseX' | 'baseY' | 'baseZ' | 'dirX' | 'dirZ' | 'span' | 'speed' | 'phase' | 'isWorker' | 'baseHeading'> {
@@ -7258,6 +7706,23 @@ export class TruckSimEngine {
       }
       bucket.push(tc);
     }
+    this.applyTrafficVisibility();
+  }
+
+  private applyTrafficVisibility(): void {
+    const enabled = this.wheelSettings.trafficEnabled !== false;
+    for (let i = 0; i < this.trafficCars.length; i++) {
+      const car = this.trafficCars[i];
+      if (!enabled) {
+        car.mesh.visible = false;
+      } else {
+        car.mesh.visible = true;
+      }
+    }
+    if (!enabled) {
+      this.hudTrafficLightAhead = null;
+      this.hudPoliceRadarAlert = null;
+    }
   }
 
   private applyAtmosphereAndFog(): void {
@@ -8407,6 +8872,8 @@ export class TruckSimEngine {
   public updateWheelSettings(settings: WheelSettings): void {
     const todChanged = settings.timeOfDay !== this.wheelSettings.timeOfDay;
     const weatherChanged = settings.weather !== this.wheelSettings.weather;
+    const trafficChanged =
+      (settings.trafficEnabled !== false) !== (this.wheelSettings.trafficEnabled !== false);
     const gfxChanged =
       settings.upscaleMode !== this.wheelSettings.upscaleMode ||
       settings.casSharpness !== this.wheelSettings.casSharpness ||
@@ -8424,6 +8891,7 @@ export class TruckSimEngine {
     this.ezanPlayer.setVolume((settings.masterVolume ?? 0.7) * (settings.ambientVolume ?? 0.75));
     if (todChanged) this.applyTimeOfDay(settings.timeOfDay);
     if (weatherChanged) this.setWeather(settings.weather ?? 'clear');
+    if (trafficChanged) this.applyTrafficVisibility();
     if (gfxChanged) this.applyGraphicsQuality();
   }
 
@@ -8449,6 +8917,7 @@ export class TruckSimEngine {
   }
 
   private applyTruckRigDirect(truckId: string, paintHex: string, engineTier: number): void {
+    this.clearBusPassengers();
     this.currentTruckSpec = getTruckById(truckId);
     this.currentPaintHex = paintHex;
     this.currentEngineTier = engineTier;
@@ -8460,6 +8929,7 @@ export class TruckSimEngine {
     this.bindMirrorMaterials();
     this.truckRig.applyLivery(this.currentLivery, paintHex);
     this.truckRig.applyAccessories(this.currentAccessories);
+    this.truckRig.setSoundSystem?.(this.currentSoundSystem);
     this.truckRig.applyDirt(this.dirtPercent, paintHex, this.currentLivery);
     this.scene.add(this.truckRig.root);
     this.physics.fuelL = Math.min(this.physics.fuelL, this.currentTruckSpec.fuelCapacityL);
@@ -8531,6 +9001,22 @@ export class TruckSimEngine {
   public setAccessories(acc: TruckAccessories): void {
     this.currentAccessories = { ...acc };
     this.truckRig.applyAccessories(this.currentAccessories);
+  }
+
+  public setSoundSystem(spec: SoundSystemSpec | null, settings?: SoundSystemSettings): void {
+    this.currentSoundSystem = spec;
+    if (settings) {
+      this.currentSoundSettings = { ...settings };
+    }
+    this.truckRig.setSoundSystem?.(spec);
+  }
+
+  public setSoundSystemSettings(settings: SoundSystemSettings): void {
+    this.currentSoundSettings = { ...settings };
+  }
+
+  public setBassPulseProvider(provider: (() => number) | null): void {
+    this.bassPulseProvider = provider;
   }
 
   public toggleWipers(): void {
@@ -8617,10 +9103,19 @@ export class TruckSimEngine {
       this.trailerRig = buildTrailerRig(job.trailerType, job.trailerColor, job.cargoName, {
         lightweight: this.isLowEndMobile,
       });
+      this.trailerRig.setLandingGear?.(0);
       this.scene.add(this.trailerRig.root);
       this.trailerShadowDisc.visible = true;
+      this.loadingSeqTotal = 2.6;
+      this.loadingSeqTimer = this.loadingSeqTotal;
+      this.audio.playHitchCouple();
+      this.callbacks.onNotice?.(`🚚 ${job.cargoName} yükleniyor, dorse ayakları kaldırılıyor...`);
     } else {
       this.trailerShadowDisc.visible = false;
+      this.loadingSeqTimer = 0;
+      if (this.cargoLoaderGroup) this.cargoLoaderGroup.visible = false;
+      this.setBusDoorsOpen(true);
+      this.boardPassengers();
     }
 
     const dest = getCityById(job.destinationCityId);
@@ -8636,6 +9131,8 @@ export class TruckSimEngine {
   public cancelJob(): void {
     this.activeJob = null;
     this.physics.hasTrailer = false;
+    this.loadingSeqTimer = 0;
+    if (this.cargoLoaderGroup) this.cargoLoaderGroup.visible = false;
     if (this.trailerRig) {
       this.scene.remove(this.trailerRig.root);
       this.trailerRig.dispose();
@@ -8872,6 +9369,7 @@ export class TruckSimEngine {
     brake: boolean;
     leftSignal: boolean;
     rightSignal: boolean;
+    hornActive: boolean;
     onFoot: boolean;
     driverX: number;
     driverZ: number;
@@ -8896,6 +9394,7 @@ export class TruckSimEngine {
       brake: p.speedMs <= 0.1 || this.keys.has('KeyS') || this.keys.has('Space') || this.touchInput.brake,
       leftSignal: this.leftSignal || this.hazards,
       rightSignal: this.rightSignal || this.hazards,
+      hornActive: this.hornActive,
       onFoot: this.onFoot,
       driverX: this.driverX,
       driverZ: this.driverZ,
@@ -8903,6 +9402,30 @@ export class TruckSimEngine {
       ridingDriverId: this.ridingDriverId,
       driverAppearance: this.driverAppearance,
     };
+  }
+
+  public handleRemoteConvoyHorn(ev: {
+    fromId: string;
+    fromName: string;
+    truckId: string;
+    x: number;
+    z: number;
+  }): void {
+    const dx = ev.x - this.physics.x;
+    const dz = ev.z - this.physics.z;
+    const dist = Math.hypot(dx, dz);
+    const entry = this.remoteTrucks.get(ev.fromId);
+    if (entry) {
+      entry.hornFlashTimer = 0.65;
+    }
+    if (dist < 750) {
+      const gain01 = Math.max(0.18, 1 - dist / 750);
+      const spec = getTruckById(ev.truckId);
+      this.audio.playRemoteHornGreeting(gain01, spec.hornPitchHz);
+    }
+    if (dist < 450) {
+      this.callbacks.onNotice?.(`📣 ${ev.fromName} korna selamı verdi!`);
+    }
   }
 
   private createDriverLabelTexture(name: string, speedKmh: number, badgeText?: string): THREE.CanvasTexture {
@@ -9033,6 +9556,7 @@ export class TruckSimEngine {
       curDriverYaw: dyaw,
       walkPhase: 0,
       wheelAngle: 0,
+      hornFlashTimer: 0,
       lastLabelKey: `${p.name}|${modeTag}`,
     });
   }
@@ -9165,7 +9689,14 @@ export class TruckSimEngine {
       const baseG = Number(e.code.replace('Digit', ''));
       this.directGearPending = this.rangeHigh ? baseG + 6 : baseG;
     }
-    if (e.code === 'KeyP' || e.code === 'Escape') {
+    if (e.code === 'KeyP') {
+      if (this.currentTruckSpec.vehicleType === 'bus' && !this.onFoot) {
+        this.boardPassengers();
+        return;
+      }
+      this.callbacks.onRequestModalPause?.();
+    }
+    if (e.code === 'Escape') {
       this.callbacks.onRequestModalPause?.();
     }
   };
@@ -9561,6 +10092,16 @@ export class TruckSimEngine {
       this.lastDashCameraMode = this.cameraMode;
     }
 
+    // Real-time 3D subwoofer cone excursion + RGB LED sync when sound system is mounted
+    if (this.currentSoundSystem) {
+      const shouldPulse =
+        this.cameraMode === 'cockpit' ||
+        this.onFoot ||
+        this.currentSoundSettings.exteriorAudible;
+      const bass = shouldPulse && this.bassPulseProvider ? this.bassPulseProvider() : 0;
+      this.truckRig.updateSoundSystemAudio?.(bass, this.signalTimer, this.currentSoundSettings);
+    }
+
     // Position real headlight spotlight cone ahead of truck when attached
     if (this.headlightSpot.parent) {
       this.headlightSpot.intensity = this.headlights ? (this.wheelSettings.timeOfDay === 'night' ? 160 : 28) : 0;
@@ -9946,6 +10487,9 @@ export class TruckSimEngine {
   }
 
   private updateTraffic(dt: number): void {
+    if (this.wheelSettings.trafficEnabled === false) {
+      return;
+    }
     const wavePulse = 0.72 + 0.28 * Math.sin(this.signalTimer * 0.65);
     const smoothLerp = 1 - Math.exp(-3.2 * dt);
     const hazardBlink = Math.floor(this.signalTimer * 4.5) % 2 === 0;
@@ -10005,6 +10549,17 @@ export class TruckSimEngine {
           const ahead = (other.t - car.t) * car.dir;
           if (ahead > 0 && ahead < safeGapT) {
             targetSpeedT *= Math.max(0.04, (ahead / safeGapT) * 0.4);
+            braking = true;
+          }
+        }
+        // Stop realistically at Red / Yellow traffic signal intersections in this segment
+        for (let si = 0; si < this.trafficSignals.length; si++) {
+          const sig = this.trafficSignals[si];
+          if (sig.segmentId !== car.segmentId || sig.state === 'green') continue;
+          const aheadM = (sig.t - car.t) * car.dir * segLen - car.halfLen;
+          if (aheadM > 3.5 && aheadM < 28) {
+            const stopRatio = Math.max(0, (aheadM - 5.5) / 22.5);
+            targetSpeedT *= stopRatio * stopRatio * 0.25;
             braking = true;
           }
         }
@@ -10239,7 +10794,13 @@ export class TruckSimEngine {
           w.rotation.x = entry.wheelAngle;
         }
         entry.rig.brakeLightMat.emissiveIntensity = target.brake ? 2.4 : 0.25;
-        const hlI = target.headlights ? 1.8 : 0.1;
+        if (target.hornActive) {
+          entry.hornFlashTimer = Math.max(entry.hornFlashTimer, 0.22);
+        } else if (entry.hornFlashTimer > 0) {
+          entry.hornFlashTimer = Math.max(0, entry.hornFlashTimer - dt);
+        }
+        const hornBlink = entry.hornFlashTimer > 0 && Math.floor(this.signalTimer * 16) % 2 === 0;
+        const hlI = hornBlink ? 3.8 : target.headlights ? 1.8 : 0.1;
         for (const m of entry.rig.headlightMeshes) m.emissiveIntensity = hlI;
         entry.rig.leftSignalMat.emissiveIntensity = target.leftSignal && blinkOn ? 2.6 : 0;
         entry.rig.rightSignalMat.emissiveIntensity = target.rightSignal && blinkOn ? 2.6 : 0;
@@ -10438,6 +10999,13 @@ export class TruckSimEngine {
 
     // Poll steering wheel & keyboard even in settings so live wheel visualizer works!
     const liveInput = this.pollInputs();
+    const hornNow = this.screenState === 'playing' && !this.onFoot && !this.ridingDriverId && this.hornActive;
+    if (hornNow && !this.wasHornBroadcast) {
+      this.wasHornBroadcast = true;
+      this.callbacks.onHornTriggered?.();
+    } else if (!hornNow) {
+      this.wasHornBroadcast = false;
+    }
     if (now - this.lastLiveInputEmitMs > 60) {
       this.lastLiveInputEmitMs = now;
       this.callbacks.onLiveInput(liveInput);
@@ -10808,6 +11376,7 @@ export class TruckSimEngine {
       this.renderer.toneMappingExposure = this.baseExposure * this.autoExposureGain;
     }
 
+    this.updateInteractiveSystems(dt);
     this.syncTransforms();
     this.updateCamera(dt);
 
@@ -10994,10 +11563,19 @@ export class TruckSimEngine {
         passengerCount: this.passengerCount,
         maxPassengers: this.maxPassengers,
         boardingAvailable: this.nearBusStop && this.passengerCount < this.maxPassengers && !this.onFoot,
+        busDoorsOpen: this.busDoorsOpen,
+        loadingProgress:
+          this.loadingSeqTimer > 0 && this.loadingSeqTotal > 0
+            ? Math.round((1 - this.loadingSeqTimer / this.loadingSeqTotal) * 100)
+            : null,
+        policeRadarAlert: this.hudPoliceRadarAlert,
+        trafficLightAhead: this.hudTrafficLightAhead,
+        tollPlazaAhead: this.hudTollPlazaAhead,
         nextPrayerLabel: this.nextPrayerLabel,
         nextPrayerTime: this.nextPrayerTime,
         ezanActive: this.ezanPlayer.isPlaying(),
         ezanPrayerName: this.ezanPlayer.getCurrentLabel(),
+        trafficEnabled: this.wheelSettings.trafficEnabled !== false,
       });
     }
 
@@ -11007,6 +11585,306 @@ export class TruckSimEngine {
       this.frameId = requestAnimationFrame(this.loop);
     }
   };
+
+  private updateInteractiveSystems(dt: number): void {
+    const px = this.physics.x;
+    const pz = this.physics.z;
+    const speedKmh = Math.abs(this.physics.speedMs) * 3.6;
+    const isPlaying = this.screenState === 'playing' && !this.onFoot && !this.ridingDriverId;
+    const isBus = this.currentTruckSpec.vehicleType === 'bus';
+
+    // 1. Check Bus Stop / Terminal / Mola / Kahvehane proximity
+    let nearStop = false;
+    if (isBus && !this.onFoot) {
+      for (let i = 0; i < CITY_HUBS.length; i++) {
+        const c = CITY_HUBS[i];
+        const dBay = (px - c.bayPos.x) * (px - c.bayPos.x) + (pz - c.bayPos.z) * (pz - c.bayPos.z);
+        const dDep = (px - c.depotPos.x) * (px - c.depotPos.x) + (pz - c.depotPos.z) * (pz - c.depotPos.z);
+        if (dBay < 34 * 34 || dDep < 34 * 34) {
+          nearStop = true;
+          break;
+        }
+      }
+      if (!nearStop) {
+        for (let i = 0; i < this.restStopPositions.length; i++) {
+          const rs = this.restStopPositions[i];
+          if ((px - rs.x) * (px - rs.x) + (pz - rs.z) * (pz - rs.z) < 34 * 34) {
+            nearStop = true;
+            break;
+          }
+        }
+      }
+      if (!nearStop) {
+        for (let i = 0; i < this.kahvehanePositions.length; i++) {
+          const kp = this.kahvehanePositions[i];
+          if ((px - kp.x) * (px - kp.x) + (pz - kp.z) * (pz - kp.z) < 32 * 32) {
+            nearStop = true;
+            break;
+          }
+        }
+      }
+    }
+    this.nearBusStop = nearStop;
+
+    // 2. Smoothly animate bus plug-doors & curbside walking passengers
+    if (isBus) {
+      const targetDoor = this.busDoorsOpen ? 1 : 0;
+      if (Math.abs(this.busDoorAnim - targetDoor) > 0.002) {
+        this.busDoorAnim += (targetDoor - this.busDoorAnim) * Math.min(1, dt * 6.5);
+        this.truckRig.setBusDoorsOpen?.(this.busDoorAnim);
+      }
+      // Auto-close bus doors safely once rolling past 12 km/h
+      if (this.busDoorsOpen && speedKmh > 12 && this.boardingWalkers.length === 0) {
+        this.setBusDoorsOpen(false);
+      }
+      if (this.boardingWalkers.length > 0) {
+        for (let wi = this.boardingWalkers.length - 1; wi >= 0; wi--) {
+          const w = this.boardingWalkers[wi];
+          if (w.delay > 0) {
+            w.delay -= dt;
+            animateDriverRig(w.rig, { phase: 0, speedRatio: 0, sitting: false, idleTime: this.signalTimer });
+            continue;
+          }
+          w.progress += dt / 1.45;
+          if (w.progress >= 1) {
+            this.truckRig.root.remove(w.rig.root);
+            w.rig.dispose();
+            this.boardingWalkers.splice(wi, 1);
+            this.seatBusPassengerNow(randomDriverAppearance());
+            if (this.boardingWalkers.length === 0 && this.busDoorsOpen) {
+              this.setBusDoorsOpen(false);
+            }
+          } else {
+            const p = w.progress;
+            const curX = w.startX + (w.targetX - w.startX) * p;
+            const curZ = w.startZ + (w.targetZ - w.startZ) * p;
+            const stepY = p > 0.72 ? ((p - 0.72) / 0.28) * 1.1 : 0.08;
+            w.walkPhase += dt * 9.5;
+            w.rig.root.position.set(curX, stepY, curZ);
+            w.rig.root.rotation.y = Math.atan2(w.targetX - w.startX, w.targetZ - w.startZ);
+            animateDriverRig(w.rig, { phase: w.walkPhase, speedRatio: 0.9, sitting: false, idleTime: this.signalTimer });
+          }
+        }
+      }
+    }
+
+    // 3. Animate trailer landing gear retraction + dockside cargo forklift pallet loading
+    if (this.loadingSeqTimer > 0) {
+      if (speedKmh > 6.5) {
+        // Player rolled away early -> complete landing gear retraction cleanly
+        this.loadingSeqTimer = 0;
+        this.trailerRig?.setLandingGear?.(1);
+        if (this.cargoLoaderGroup) this.cargoLoaderGroup.visible = false;
+      } else {
+        this.loadingSeqTimer = Math.max(0, this.loadingSeqTimer - dt);
+        const prog = 1 - this.loadingSeqTimer / Math.max(0.1, this.loadingSeqTotal);
+        this.trailerRig?.setLandingGear?.(Math.min(1, prog * 1.35));
+        if (this.cargoLoaderGroup && this.cargoLoaderFork) {
+          this.cargoLoaderGroup.visible = true;
+          const hSin = Math.sin(this.physics.heading);
+          const hCos = Math.cos(this.physics.heading);
+          // Dock forklift right beside the trailer cargo box facing toward the side door
+          const sideDist = prog < 0.55 ? 5.6 - (prog / 0.55) * 2.2 : 3.4 + ((prog - 0.55) / 0.45) * 2.4;
+          const trBackX = px - hSin * 6.5 - hCos * sideDist;
+          const trBackZ = pz - hCos * 6.5 + hSin * sideDist;
+          this.cargoLoaderGroup.position.set(trBackX, this.getRoadSurfaceY(trBackX, trBackZ), trBackZ);
+          this.cargoLoaderGroup.rotation.y = this.physics.heading - Math.PI * 0.5;
+          const forkRaise = prog < 0.35 ? (prog / 0.35) * 0.95 : prog < 0.72 ? 0.95 : 0.95 * (1 - (prog - 0.72) / 0.28);
+          this.cargoLoaderFork.position.y = forkRaise;
+        }
+        if (this.loadingSeqTimer <= 0) {
+          this.trailerRig?.setLandingGear?.(1);
+          if (this.cargoLoaderGroup) this.cargoLoaderGroup.visible = false;
+        }
+      }
+    } else if (this.cargoLoaderGroup?.visible) {
+      this.cargoLoaderGroup.visible = false;
+    }
+
+    // 4. HGS / OGS Toll Plaza Boom Arms & Automated Fee / Violation Checks
+    let nearestToll: HudSnapshot['tollPlazaAhead'] = null;
+    let bestTollDist = 210;
+    const hSin = Math.sin(this.physics.heading);
+    const hCos = Math.cos(this.physics.heading);
+    for (let ti = 0; ti < this.tollGates.length; ti++) {
+      const gate = this.tollGates[ti];
+      if (gate.passedCooldown > 0) gate.passedCooldown = Math.max(0, gate.passedCooldown - dt);
+      if (gate.paidRecentlyTimer > 0) gate.paidRecentlyTimer = Math.max(0, gate.paidRecentlyTimer - dt);
+
+      const dx = px - gate.x;
+      const dz = pz - gate.z;
+      const dist = Math.hypot(dx, dz);
+
+      let wantLeft = false;
+      let wantRight = false;
+      if (dist < 42) {
+        // Right vector of road = (gate.fwdZ, -gate.fwdX) -> determine lane
+        const lat = dx * gate.fwdZ - dz * gate.fwdX;
+        if (lat < 0) wantLeft = true;
+        else wantRight = true;
+      }
+      // Also raise barriers cleanly when nearby AI traffic approaches
+      if (this.wheelSettings.trafficEnabled !== false && (!wantLeft || !wantRight)) {
+        const segList = this.trafficCarsBySegment.get(gate.segmentId);
+        if (segList) {
+          for (let ci = 0; ci < segList.length; ci++) {
+            const c = segList[ci];
+            if (Math.abs(c.t - gate.t) < 0.035) {
+              if (c.laneOffset < 0) wantLeft = true;
+              else wantRight = true;
+            }
+          }
+        }
+      }
+
+      const targetL = wantLeft ? 1 : 0;
+      const targetR = wantRight ? 1 : 0;
+      gate.liftLeft += (targetL - gate.liftLeft) * Math.min(1, dt * 6.5);
+      gate.liftRight += (targetR - gate.liftRight) * Math.min(1, dt * 6.5);
+      // Left arm spans toward -X -> lift rotates around Z negatively; Right arm spans toward +X -> rotates around Z positively
+      gate.leftArm.rotation.z = -gate.liftLeft * 1.18;
+      gate.rightArm.rotation.z = gate.liftRight * 1.18;
+
+      if (gate.paidRecentlyTimer > 0) {
+        gate.lampMat.color.setHex(0x22c55e);
+        gate.lampMat.emissive.setHex(0x22c55e);
+        gate.lampMat.emissiveIntensity = 2.6;
+      } else if (wantLeft || wantRight) {
+        gate.lampMat.color.setHex(0x22c55e);
+        gate.lampMat.emissive.setHex(0x22c55e);
+        gate.lampMat.emissiveIntensity = 1.6;
+      } else {
+        gate.lampMat.color.setHex(0xf59e0b);
+        gate.lampMat.emissive.setHex(0xf59e0b);
+        gate.lampMat.emissiveIntensity = 1.1;
+      }
+
+      const feeTry = isBus ? 115 : 145;
+      if (isPlaying && dist < 14.5 && gate.passedCooldown <= 0) {
+        const along = Math.abs(dx * gate.fwdX + dz * gate.fwdZ);
+        if (along < 4.2) {
+          gate.passedCooldown = 14;
+          gate.paidRecentlyTimer = 4.5;
+          if (speedKmh > 72) {
+            this.audio.playRadarCameraFlash();
+            this.shakeTrauma = Math.max(this.shakeTrauma, 0.35);
+            this.callbacks.onPenaltyOrFee?.('radar', 950, 'HGS Gişe Hız / Kaçak Geçiş İhlali');
+          } else {
+            this.audio.playTollPassBeep();
+            this.callbacks.onPenaltyOrFee?.('toll', feeTry, 'HGS Otomatik Gişe Geçişi');
+          }
+        }
+      }
+
+      if (isPlaying && dist < bestTollDist) {
+        // Show ahead banner if approaching OR just passed recently
+        const dotForward = (gate.x - px) * hSin + (gate.z - pz) * hCos;
+        if (dotForward > -8 || gate.paidRecentlyTimer > 0) {
+          bestTollDist = dist;
+          nearestToll = {
+            distanceM: Math.round(dist),
+            feeTry,
+            paidRecently: gate.paidRecentlyTimer > 0,
+          };
+        }
+      }
+    }
+    this.hudTollPlazaAhead = nearestToll;
+
+    const trafficOn = this.wheelSettings.trafficEnabled !== false;
+
+    // 5. Synchronized 3-Phase Traffic Signals & Red-Light Violation Detection
+    let nearestSig: HudSnapshot['trafficLightAhead'] = null;
+    let bestSigDist = 175;
+    for (let si = 0; si < this.trafficSignals.length; si++) {
+      const sig = this.trafficSignals[si];
+      if (!trafficOn) {
+        sig.state = 'green';
+        for (let m = 0; m < sig.redMats.length; m++) sig.redMats[m].emissiveIntensity = 0.08;
+        for (let m = 0; m < sig.yellowMats.length; m++) sig.yellowMats[m].emissiveIntensity = 0.08;
+        for (let m = 0; m < sig.greenMats.length; m++) sig.greenMats[m].emissiveIntensity = 1.6;
+        sig.prevAlong = (px - sig.x) * sig.fwdX + (pz - sig.z) * sig.fwdZ;
+        continue;
+      }
+      if (sig.violationCooldown > 0) sig.violationCooldown = Math.max(0, sig.violationCooldown - dt);
+      const cyc = (this.signalTimer + sig.phaseOffset) % 24;
+      const nextState: 'green' | 'yellow' | 'red' = cyc < 11 ? 'green' : cyc < 13.5 ? 'yellow' : 'red';
+      sig.state = nextState;
+
+      const rI = nextState === 'red' ? 3.0 : 0.12;
+      const yI = nextState === 'yellow' ? 3.0 : 0.12;
+      const gI = nextState === 'green' ? 3.0 : 0.12;
+      for (let m = 0; m < sig.redMats.length; m++) sig.redMats[m].emissiveIntensity = rI;
+      for (let m = 0; m < sig.yellowMats.length; m++) sig.yellowMats[m].emissiveIntensity = yI;
+      for (let m = 0; m < sig.greenMats.length; m++) sig.greenMats[m].emissiveIntensity = gI;
+
+      const dx = px - sig.x;
+      const dz = pz - sig.z;
+      const dist = Math.hypot(dx, dz);
+      const along = dx * sig.fwdX + dz * sig.fwdZ;
+      if (isPlaying && dist < 14 && sig.violationCooldown <= 0) {
+        if (Math.sign(along) !== Math.sign(sig.prevAlong) && Math.abs(along - sig.prevAlong) < 10) {
+          if (sig.state === 'red' && speedKmh > 14) {
+            sig.violationCooldown = 20;
+            this.audio.playRadarCameraFlash();
+            this.callbacks.onPenaltyOrFee?.('redlight', 2400, 'Kırmızı Işık İhlali Cezası');
+          }
+        }
+      }
+      sig.prevAlong = along;
+
+      if (isPlaying && dist < bestSigDist) {
+        const dotForward = (sig.x - px) * hSin + (sig.z - pz) * hCos;
+        if (dotForward > 4) {
+          bestSigDist = dist;
+          nearestSig = { state: nextState, distanceM: Math.round(dist) };
+        }
+      }
+    }
+    this.hudTrafficLightAhead = trafficOn ? nearestSig : null;
+
+    // 6. Highway Police Speed Radar Strobe Lights & Speed Trap Detection
+    let nearestRadar: HudSnapshot['policeRadarAlert'] = null;
+    let bestRadarDist = 230;
+    const redPhase = Math.floor(this.signalTimer * 7.5) % 2 === 0;
+    for (let ri = 0; ri < this.policeRadars.length; ri++) {
+      const r = this.policeRadars[ri];
+      if (!trafficOn) {
+        r.redStrobeMat.emissiveIntensity = 0.05;
+        r.blueStrobeMat.emissiveIntensity = 0.05;
+        continue;
+      }
+      if (r.cooldown > 0) r.cooldown = Math.max(0, r.cooldown - dt);
+      if (r.finedRecentlyTimer > 0) r.finedRecentlyTimer = Math.max(0, r.finedRecentlyTimer - dt);
+
+      r.redStrobeMat.emissiveIntensity = redPhase ? 3.4 : 0.2;
+      r.blueStrobeMat.emissiveIntensity = redPhase ? 0.2 : 3.4;
+
+      const dist = Math.hypot(px - r.x, pz - r.z);
+      if (isPlaying && dist < 38 && r.cooldown <= 0 && speedKmh > r.speedLimitKmh + 15) {
+        r.cooldown = 28;
+        r.finedRecentlyTimer = 5.0;
+        this.audio.playRadarCameraFlash();
+        this.audio.playPoliceSirenBurst();
+        this.callbacks.onPenaltyOrFee?.(
+          'radar',
+          1850,
+          `Polis Radar Hız Cezası (${Math.round(speedKmh)} / ${r.speedLimitKmh} km/s)`
+        );
+      }
+
+      if (isPlaying && dist < bestRadarDist) {
+        bestRadarDist = dist;
+        nearestRadar = {
+          active: true,
+          speedLimitKmh: r.speedLimitKmh,
+          distanceM: Math.round(dist),
+          finedRecently: r.finedRecentlyTimer > 0,
+        };
+      }
+    }
+    this.hudPoliceRadarAlert = trafficOn ? nearestRadar : null;
+  }
 
   public dispose(): void {
     this.disposed = true;
@@ -11024,6 +11902,7 @@ export class TruckSimEngine {
     dom.removeEventListener('webglcontextlost', this.onContextLost);
     dom.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.clearRemotePlayers();
+    this.clearBusPassengers();
     for (const wv of this.worldVehicles) {
       this.scene.remove(wv.rig.root);
       wv.rig.dispose();

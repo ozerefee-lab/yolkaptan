@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   VIP_UNLIMITED_MONEY,
+  buyOrSelectSoundSystem,
   calculateDeliverySummary,
   createDefaultSave,
   formatMoneyTRY,
@@ -10,6 +11,7 @@ import {
   toggleOrBuyAccessory,
   upgradeTruckEngine,
 } from './economy';
+import { SOUND_SYSTEM_CATALOG, getSoundSystemById } from './soundSystems';
 import {
   ACCESSORY_ITEMS,
   DEFAULT_ACCESSORIES,
@@ -177,6 +179,37 @@ test('all trucks and buses have distinct unique traits, 7 engine tiers, and 22 a
     height: 'normal',
     stiffness: 'balanced',
   });
+});
+
+test('300 distinct sound system models exist and buy/equip/unequip works cleanly', () => {
+  assert.equal(SOUND_SYSTEM_CATALOG.length, 300, 'Catalog must contain 300 sound systems');
+  const uniqueIds = new Set(SOUND_SYSTEM_CATALOG.map((s) => s.id));
+  const uniqueNames = new Set(SOUND_SYSTEM_CATALOG.map((s) => s.name));
+  assert.equal(uniqueIds.size, 300, 'All 300 sound system IDs must be unique');
+  assert.equal(uniqueNames.size, 300, 'All 300 sound system names must be unique');
+
+  const first = SOUND_SYSTEM_CATALOG[0];
+  assert.equal(getSoundSystemById(first.id)?.id, first.id);
+
+  const nonVipSave = { ...createDefaultSave(), money: first.price + 5000 };
+  const buyRes = buyOrSelectSoundSystem(nonVipSave, 'toros-420', first.id);
+  assert.equal(buyRes.ok, true);
+  assert.equal(buyRes.installedId, first.id);
+  assert.equal(buyRes.nextSave.money, 5000);
+  assert.ok(buyRes.nextSave.ownedSoundSystemIds?.includes(first.id));
+  assert.equal(buyRes.nextSave.truckSoundSystems?.['toros-420'], first.id);
+
+  // Unequip
+  const removeRes = buyOrSelectSoundSystem(buyRes.nextSave, 'toros-420', null);
+  assert.equal(removeRes.ok, true);
+  assert.equal(removeRes.installedId, null);
+  assert.equal(removeRes.nextSave.truckSoundSystems?.['toros-420'], null);
+  assert.equal(removeRes.nextSave.money, 5000);
+
+  // Re-equip owned system is free
+  const reEquip = buyOrSelectSoundSystem(removeRes.nextSave, 'toros-420', first.id);
+  assert.equal(reEquip.ok, true);
+  assert.equal(reEquip.nextSave.money, 5000);
 });
 
 

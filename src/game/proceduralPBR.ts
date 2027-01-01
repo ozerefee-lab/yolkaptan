@@ -1628,3 +1628,134 @@ export function createRawConcreteNormalMap(maxAnisotropy = 4): THREE.CanvasTextu
   nMap.repeat.set(3, 3);
   return nMap;
 }
+
+export interface SoundSystemPBRPack {
+  carbonNormal: THREE.CanvasTexture;
+  carbonRoughness: THREE.CanvasTexture;
+  grilleNormal: THREE.CanvasTexture;
+  grilleAlpha: THREE.CanvasTexture;
+  coneNormal: THREE.CanvasTexture;
+  coneRoughness: THREE.CanvasTexture;
+  brushedAluNormal: THREE.CanvasTexture;
+}
+
+let cachedSoundPBR: SoundSystemPBRPack | null = null;
+
+/**
+ * Shared Blender-grade procedural PBR texture pack for 3D car/truck audio hardware:
+ * 2x2 twill carbon fiber cabinet weave, perforated honeycomb grille, concentric ribbed
+ * Kevlar/rubber subwoofer cone, and brushed anodized aluminum amplifier fins.
+ */
+export function getSoundSystemPBRMaps(maxAnisotropy = 4): SoundSystemPBRPack {
+  if (cachedSoundPBR) return cachedSoundPBR;
+
+  const size = 128;
+
+  // 1. 2x2 Twill Carbon Fiber cabinet normal + roughness
+  const carbonH = new Float32Array(size * size);
+  const [cRoughCanvas, cRoughCtx] = makeCanvas(size, size);
+  const cRoughImg = cRoughCtx.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tx = Math.floor(x / 8);
+      const ty = Math.floor(y / 8);
+      const diag = (tx + ty) % 4;
+      const warp = diag < 2;
+      const fx = (x % 8) / 8;
+      const fy = (y % 8) / 8;
+      const ridge = warp
+        ? Math.sin(fx * Math.PI) * 0.8 + 0.2
+        : Math.sin(fy * Math.PI) * 0.8 + 0.2;
+      carbonH[y * size + x] = ridge;
+      const rVal = Math.round((warp ? 78 : 118) - ridge * 28);
+      const p = (y * size + x) * 4;
+      cRoughImg.data[p] = rVal;
+      cRoughImg.data[p + 1] = rVal;
+      cRoughImg.data[p + 2] = rVal;
+      cRoughImg.data[p + 3] = 255;
+    }
+  }
+  cRoughCtx.putImageData(cRoughImg, 0, 0);
+  const carbonNormal = heightFieldToNormalTexture(carbonH, size, size, 2.4, THREE.RepeatWrapping, THREE.RepeatWrapping, maxAnisotropy);
+  carbonNormal.repeat.set(4, 4);
+  const carbonRoughness = finalizeLinearTexture(cRoughCanvas, THREE.RepeatWrapping, THREE.RepeatWrapping, maxAnisotropy);
+  carbonRoughness.repeat.set(4, 4);
+
+  // 2. Perforated Honeycomb / Mesh Speaker Grille
+  const grilleH = new Float32Array(size * size);
+  const [gAlphaCanvas, gAlphaCtx] = makeCanvas(size, size);
+  const gAlphaImg = gAlphaCtx.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const row = Math.floor(y / 12);
+      const ox = (row % 2) * 6;
+      const cx = ((x + ox) % 12) - 6;
+      const cy = (y % 12) - 6;
+      const dist = Math.sqrt(cx * cx + cy * cy);
+      const hole = dist < 4.1;
+      grilleH[y * size + x] = hole ? 0.15 : 0.92;
+      const aVal = hole ? 80 : 255;
+      const p = (y * size + x) * 4;
+      gAlphaImg.data[p] = aVal;
+      gAlphaImg.data[p + 1] = aVal;
+      gAlphaImg.data[p + 2] = aVal;
+      gAlphaImg.data[p + 3] = 255;
+    }
+  }
+  gAlphaCtx.putImageData(gAlphaImg, 0, 0);
+  const grilleNormal = heightFieldToNormalTexture(grilleH, size, size, 2.8, THREE.RepeatWrapping, THREE.RepeatWrapping, maxAnisotropy);
+  grilleNormal.repeat.set(3, 3);
+  const grilleAlpha = finalizeLinearTexture(gAlphaCanvas, THREE.RepeatWrapping, THREE.RepeatWrapping, maxAnisotropy);
+  grilleAlpha.repeat.set(3, 3);
+
+  // 3. Radial Kevlar/Rubber Subwoofer Cone normal + roughness
+  const coneH = new Float32Array(size * size);
+  const [kRoughCanvas, kRoughCtx] = makeCanvas(size, size);
+  const kRoughImg = kRoughCtx.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    const dy = (y / (size - 1)) * 2 - 1;
+    for (let x = 0; x < size; x++) {
+      const dx = (x / (size - 1)) * 2 - 1;
+      const r = Math.sqrt(dx * dx + dy * dy);
+      const ang = Math.atan2(dy, dx);
+      // Surround roll at outer rim + concentric stiffener ribs + Kevlar cross-weave
+      const roll = r > 0.78 && r < 0.97 ? Math.sin(((r - 0.78) / 0.19) * Math.PI) * 0.9 : 0;
+      const ribs = r <= 0.78 ? Math.sin(r * 38) * 0.12 : 0;
+      const weave = Math.sin(ang * 24) * 0.05;
+      coneH[y * size + x] = Math.max(0, Math.min(1, 0.45 + roll + ribs + weave));
+      const rough = r > 0.78 ? 68 : 138; // glossy rubber surround vs satin kevlar cone
+      const p = (y * size + x) * 4;
+      kRoughImg.data[p] = rough;
+      kRoughImg.data[p + 1] = rough;
+      kRoughImg.data[p + 2] = rough;
+      kRoughImg.data[p + 3] = 255;
+    }
+  }
+  kRoughCtx.putImageData(kRoughImg, 0, 0);
+  const coneNormal = heightFieldToNormalTexture(coneH, size, size, 3.1, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, maxAnisotropy);
+  const coneRoughness = finalizeLinearTexture(kRoughCanvas, THREE.ClampToEdgeWrapping, THREE.ClampToEdgeWrapping, maxAnisotropy);
+
+  // 4. Brushed Anodized Amplifier Heatsink Aluminum
+  const aluH = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const streak = periodicHash(x, Math.floor(y / 2), size, size, 313) * 0.35;
+      const fin = Math.sin((x / size) * Math.PI * 16) * 0.35 + 0.5;
+      aluH[y * size + x] = Math.min(1, fin * 0.7 + streak);
+    }
+  }
+  const brushedAluNormal = heightFieldToNormalTexture(aluH, size, size, 2.2, THREE.RepeatWrapping, THREE.RepeatWrapping, maxAnisotropy);
+  brushedAluNormal.repeat.set(2, 1);
+
+  cachedSoundPBR = {
+    carbonNormal,
+    carbonRoughness,
+    grilleNormal,
+    grilleAlpha,
+    coneNormal,
+    coneRoughness,
+    brushedAluNormal,
+  };
+  return cachedSoundPBR;
+}
+

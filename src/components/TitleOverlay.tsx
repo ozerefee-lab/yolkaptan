@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { ChevronRight, Cloud, CloudFog, CloudLightning, CloudRain, Map as MapIcon, MessageCircle, Moon, Music2, Package, Play, Sliders, Sun, Sunrise, User, Users, Warehouse } from 'lucide-react';
+import { Car, ChevronRight, Cloud, CloudFog, CloudLightning, CloudRain, Map as MapIcon, MessageCircle, Moon, Music2, Package, Play, Sliders, Sun, Sunrise, User, Users, Warehouse } from 'lucide-react';
 import { UPSCALE_PRESETS } from '../game/casShader';
 import { formatMoneyTRY } from '../game/economy';
 import type { TimeOfDay, UpscaleMode, WeatherType } from '../game/types';
@@ -33,6 +33,8 @@ interface TitleOverlayProps {
   onChangeTimeOfDay: (tod: TimeOfDay) => void;
   onChangeWeather: (w: WeatherType) => void;
   onChangeUpscaleMode: (mode: UpscaleMode) => void;
+  trafficEnabled?: boolean;
+  onToggleTraffic?: () => void;
 }
 
 const TIME_CHOICES: Array<{ id: TimeOfDay; label: string; icon: typeof Sun }> = [
@@ -77,6 +79,8 @@ export const TitleOverlay = memo(function TitleOverlay({
   onChangeTimeOfDay,
   onChangeWeather,
   onChangeUpscaleMode,
+  trafficEnabled = true,
+  onToggleTraffic,
 }: TitleOverlayProps) {
   return (
     <div className="title-overlay-root fixed inset-0 h-[100dvh] max-h-[100dvh] z-20 flex flex-col sm:flex-row pointer-events-none overflow-hidden">
@@ -441,6 +445,44 @@ export const TitleOverlay = memo(function TitleOverlay({
               })}
             </div>
           </div>
+
+          {onToggleTraffic && (
+            <div className="min-w-0">
+              <div className="title-quick-label text-[10.5px] font-medium text-slate-400 mb-1 truncate">
+                Trafik Sistemi
+              </div>
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-white/5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!trafficEnabled) onToggleTraffic();
+                  }}
+                  className={`title-quick-btn min-w-0 min-h-[28px] px-2 py-0.5 rounded-md text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    trafficEnabled
+                      ? 'bg-emerald-500/25 border border-emerald-400/70 text-emerald-200 font-semibold'
+                      : 'border border-transparent text-slate-300 hover:bg-white/8 hover:text-white'
+                  }`}
+                >
+                  <Car className="w-3.5 h-3.5 shrink-0" />
+                  <span>Açık</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (trafficEnabled) onToggleTraffic();
+                  }}
+                  className={`title-quick-btn min-w-0 min-h-[28px] px-2 py-0.5 rounded-md text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    !trafficEnabled
+                      ? 'bg-rose-500/25 border border-rose-400/70 text-rose-200 font-semibold'
+                      : 'border border-transparent text-slate-300 hover:bg-white/8 hover:text-white'
+                  }`}
+                >
+                  <span>Kapalı</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="title-pwa-slot">
             <PWAInstallButton />
           </div>

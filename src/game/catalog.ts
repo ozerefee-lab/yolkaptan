@@ -749,6 +749,7 @@ export const DEFAULT_WHEEL_SETTINGS: WheelSettings = {
   volumetricBeams: true,
   particlesEnabled: true,
   ambientVolume: 0.75,
+  trafficEnabled: true,
 };
 
 export function getTruckById(id: string): TruckSpec {

@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { LiveryId, TrailerType, TruckAccessories, TruckSpec } from './types';
+import type {
+  LiveryId,
+  SoundSystemSettings,
+  SoundSystemSpec,
+  TrailerType,
+  TruckAccessories,
+  TruckSpec,
+} from './types';
+import { buildSoundSystemRig, type BuiltSoundSystemRig } from './soundSystemBuilder';
 import {
   createAtaturkCrestTexture,
   createBusDestinationTexture,
@@ -61,6 +69,11 @@ export interface BuiltTruckRig {
   applyAccessories: (acc: TruckAccessories) => void;
   applyLivery: (livery: LiveryId, baseHex: string) => void;
   applyDirt: (dirtPercent: number, baseHex: string, livery: LiveryId) => void;
+  setBusDoorsOpen?: (open01: number) => void;
+  setSoundSystem?: (spec: SoundSystemSpec | null) => void;
+  updateSoundSystemAudio?: (bass01: number, timeSec: number, settings?: SoundSystemSettings) => void;
+  interiorFocusLocalPos?: THREE.Vector3;
+  interiorStandLocalPos?: THREE.Vector3;
   dispose: () => void;
 }
 
@@ -70,6 +83,7 @@ export interface BuiltTrailerRig {
   brakeLightMat: THREE.MeshStandardMaterial;
   leftSignalMat: THREE.MeshStandardMaterial;
   rightSignalMat: THREE.MeshStandardMaterial;
+  setLandingGear?: (retracted01: number) => void;
   dispose: () => void;
 }
 
@@ -1015,6 +1029,74 @@ function buildBusRig(
     chassisSpringGroup.add(beltStripe);
   });
 
+  // 2B. Animated Curbside (-X) Pneumatic Passenger Boarding Doors (Front + Mid)
+  const doorFrontZ = frontZ - 1.28;
+  const doorMidZ = -0.68;
+  const doorH = Math.min(2.05, winTopY - skirtBotY - 0.16);
+  const doorW = 0.88;
+  const doorBaseX = -bodyW * 0.5 - 0.018;
+  const busDoorPivots: Array<{ pivot: THREE.Group; baseZ: number }> = [];
+
+  [doorFrontZ, doorMidZ].forEach((dz) => {
+    // Dark recessed doorway frame inside bus curb wall
+    const frameRecess = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, doorH + 0.06, doorW + 0.08),
+      glossyBlackMat
+    );
+    frameRecess.position.set(-bodyW * 0.5 + 0.005, skirtBotY + 0.06 + doorH * 0.5, dz);
+    chassisSpringGroup.add(frameRecess);
+
+    const doorPivot = new THREE.Group();
+    doorPivot.position.set(doorBaseX, skirtBotY + 0.06, dz);
+
+    // Lower painted panel
+    const lowerDoorH = (beltlineY - skirtBotY) * 0.88;
+    const lowerLeaf = new THREE.Mesh(
+      new THREE.BoxGeometry(0.055, lowerDoorH, doorW),
+      paintMaterial
+    );
+    lowerLeaf.position.set(0, lowerDoorH * 0.5, 0);
+    doorPivot.add(lowerLeaf);
+
+    // Upper panoramic glass door window
+    const upperDoorH = Math.max(0.65, doorH - lowerDoorH - 0.08);
+    const upperLeaf = new THREE.Mesh(
+      new THREE.BoxGeometry(0.045, upperDoorH, doorW - 0.08),
+      coachGlassMat
+    );
+    upperLeaf.position.set(0, lowerDoorH + upperDoorH * 0.5 + 0.02, 0);
+    doorPivot.add(upperLeaf);
+
+    // Door frame perimeter & chrome boarding handle
+    const edgeBar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.062, doorH, 0.06),
+      glossyBlackMat
+    );
+    edgeBar.position.set(-0.005, doorH * 0.5, -doorW * 0.46);
+    doorPivot.add(edgeBar);
+
+    const handleBar = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.42, 0.035),
+      chromeMat
+    );
+    handleBar.position.set(-0.035, lowerDoorH * 0.72, -doorW * 0.25);
+    doorPivot.add(handleBar);
+
+    chassisSpringGroup.add(doorPivot);
+    busDoorPivots.push({ pivot: doorPivot, baseZ: dz });
+  });
+
+  const setBusDoorsOpen = (open01: number) => {
+    const t = Math.max(0, Math.min(1, open01));
+    for (let i = 0; i < busDoorPivots.length; i++) {
+      const dp = busDoorPivots[i];
+      // Outward plug-swing motion along -X curb and rotated slightly forward
+      dp.pivot.position.x = doorBaseX - t * 0.16;
+      dp.pivot.position.z = dp.baseZ + t * 0.34;
+      dp.pivot.rotation.y = t * 1.18;
+    }
+  };
+
   // 3. Rear Engine Bulkhead & Full-Width LED Taillight Assembly
   const rearWall = new THREE.Mesh(
     makeCabBoxGeo(bodyW, roofY - skirtBotY, 0.44, 3, 0.12, lightweight),
@@ -1542,7 +1624,43 @@ function buildBusRig(
     chassisSpringGroup.rotation.z = rollRad;
   };
 
+  let soundRig: BuiltSoundSystemRig | null = null;
+  const setSoundSystem = (sndSpec: SoundSystemSpec | null) => {
+    if (soundRig) {
+      chassisSpringGroup.remove(soundRig.root);
+      soundRig.dispose();
+      soundRig = null;
+    }
+    if (!sndSpec || skipInterior) return;
+    soundRig = buildSoundSystemRig(
+      sndSpec,
+      {
+        cabW: bodyW - 0.16,
+        floorY: mainFloorY + 0.08,
+        ceilY: interiorCeilY - 0.06,
+        sleeperFrontZ: frontZ - 1.85,
+        sleeperBackZ: rearZ + 0.48,
+        cabFrontZ: frontZ - 0.35,
+        isBus: true,
+      },
+      lightweight
+    );
+    chassisSpringGroup.add(soundRig.root);
+  };
+  const updateSoundSystemAudio = (
+    bass01: number,
+    timeSec: number,
+    settings?: SoundSystemSettings
+  ) => {
+    soundRig?.updateAudio(bass01, timeSec, settings);
+  };
+
   const dispose = () => {
+    if (soundRig) {
+      chassisSpringGroup.remove(soundRig.root);
+      soundRig.dispose();
+      soundRig = null;
+    }
     if (currentLiveryTex) {
       currentLiveryTex.dispose();
       currentLiveryTex = null;
@@ -1566,6 +1684,8 @@ function buildBusRig(
     hitchLocalZ: 0,
     cockpitCameraLocalPos: new THREE.Vector3(0.56, coachCockpitY, coachCockpitZ),
     hoodCameraLocalPos: new THREE.Vector3(0, 1.56, frontZ + 0.22),
+    interiorStandLocalPos: new THREE.Vector3(0, mainFloorY + 1.58, rearZ + 3.2),
+    interiorFocusLocalPos: new THREE.Vector3(0, mainFloorY + 1.25, rearZ + 0.72),
     steeringWheelMesh,
     updateDriverArms,
     updateDashboard,
@@ -1582,6 +1702,9 @@ function buildBusRig(
     applyAccessories,
     applyLivery,
     applyDirt,
+    setBusDoorsOpen,
+    setSoundSystem,
+    updateSoundSystemAudio,
     dispose,
   };
 }
@@ -2689,7 +2812,47 @@ export function buildTruckRig(
     chassisSpringGroup.rotation.z = rollRad;
   };
 
+  let soundRig: BuiltSoundSystemRig | null = null;
+  const cabFloorY = 1.48 + cabH - 1.56 + liftY;
+  const cabFrontZ = cabZ + cabLen * 0.5;
+  const cabBackZ = cabZ - cabLen * 0.5;
+
+  const setSoundSystem = (sndSpec: SoundSystemSpec | null) => {
+    if (soundRig) {
+      chassisSpringGroup.remove(soundRig.root);
+      soundRig.dispose();
+      soundRig = null;
+    }
+    if (!sndSpec || skipInterior) return;
+    soundRig = buildSoundSystemRig(
+      sndSpec,
+      {
+        cabW: cabW * 0.90,
+        floorY: cabFloorY,
+        ceilY: ceilY - 0.04,
+        sleeperFrontZ: cabFrontZ - 1.38,
+        sleeperBackZ: cabBackZ + 0.14,
+        cabFrontZ,
+        isBus: false,
+      },
+      lightweight
+    );
+    chassisSpringGroup.add(soundRig.root);
+  };
+  const updateSoundSystemAudio = (
+    bass01: number,
+    timeSec: number,
+    settings?: SoundSystemSettings
+  ) => {
+    soundRig?.updateAudio(bass01, timeSec, settings);
+  };
+
   const dispose = () => {
+    if (soundRig) {
+      chassisSpringGroup.remove(soundRig.root);
+      soundRig.dispose();
+      soundRig = null;
+    }
     if (currentLiveryTex) {
       currentLiveryTex.dispose();
       currentLiveryTex = null;
@@ -2713,6 +2876,8 @@ export function buildTruckRig(
     hitchLocalZ,
     cockpitCameraLocalPos: new THREE.Vector3(0.52, 1.48 + cabH - 0.50 + liftY, cabZ + cabLen * 0.5 - 1.16),
     hoodCameraLocalPos: new THREE.Vector3(0, 1.68 + liftY, frontZ + 0.25),
+    interiorStandLocalPos: new THREE.Vector3(0.05, cabFloorY + 1.24, cabFrontZ - 0.62),
+    interiorFocusLocalPos: new THREE.Vector3(0, cabFloorY + 0.92, cabBackZ + 0.34),
     steeringWheelMesh,
     updateDriverArms,
     updateDashboard,
@@ -2729,6 +2894,8 @@ export function buildTruckRig(
     applyAccessories,
     applyLivery,
     applyDirt,
+    setSoundSystem,
+    updateSoundSystemAudio,
     dispose,
   };
 }
@@ -2782,15 +2949,21 @@ export function buildTrailerRig(
     });
   });
 
+  const landingGearGroup = new THREE.Group();
   const legGeo = new THREE.BoxGeometry(0.15, 0.72, 0.15);
   [-0.94, 0.94].forEach((lx) => {
     const leg = new THREE.Mesh(legGeo, darkTrimMat);
     leg.position.set(lx, 0.82, -1.5);
-    root.add(leg);
+    landingGearGroup.add(leg);
     const foot = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 0.28), brushedSteelMat);
     foot.position.set(lx, 0.45, -1.5);
-    root.add(foot);
+    landingGearGroup.add(foot);
   });
+  root.add(landingGearGroup);
+  const setLandingGear = (retracted01: number) => {
+    const clamped = Math.max(0, Math.min(1, retracted01));
+    landingGearGroup.position.y = clamped * 0.42;
+  };
 
   if (type === 'box' || type === 'reefer' || type === 'container') {
     const sideTex = createTrailerSideTexture(
@@ -2994,5 +3167,5 @@ export function buildTrailerRig(
     disposeRigObject(root);
   };
 
-  return { root, spinWheels, brakeLightMat, leftSignalMat, rightSignalMat, dispose };
+  return { root, spinWheels, brakeLightMat, leftSignalMat, rightSignalMat, setLandingGear, dispose };
 }

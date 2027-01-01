@@ -1039,6 +1039,211 @@ export class TruckAudioEngine {
     }
   }
 
+  public playTollPassBeep(): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    const t0 = this.ctx.currentTime;
+    [1860, 2480].forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      const st = t0 + idx * 0.09;
+      osc.frequency.setValueAtTime(freq, st);
+      g.gain.setValueAtTime(0.0005, st);
+      g.gain.linearRampToValueAtTime(0.11, st + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0004, st + 0.08);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(st);
+      osc.stop(st + 0.085);
+    });
+  }
+
+  public playRadarCameraFlash(): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    const t0 = this.ctx.currentTime;
+    if (this.relayBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.relayBuf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 1800;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.24, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.045);
+      src.connect(hp);
+      hp.connect(g);
+      g.connect(this.masterGain);
+      src.start(t0);
+    }
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1480, t0 + 0.03);
+    osc.frequency.setValueAtTime(980, t0 + 0.12);
+    og.gain.setValueAtTime(0.0005, t0 + 0.03);
+    og.gain.linearRampToValueAtTime(0.09, t0 + 0.045);
+    og.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.24);
+    osc.connect(og);
+    og.connect(this.masterGain);
+    osc.start(t0 + 0.03);
+    osc.stop(t0 + 0.25);
+  }
+
+  public playPoliceSirenBurst(): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    const t0 = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const bp = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    bp.type = 'bandpass';
+    bp.frequency.value = 1250;
+    bp.Q.value = 1.4;
+    const notes = [720, 1020, 720, 1020];
+    notes.forEach((hz, i) => {
+      osc.frequency.setValueAtTime(hz, t0 + i * 0.28);
+    });
+    g.gain.setValueAtTime(0.0005, t0);
+    g.gain.linearRampToValueAtTime(0.11, t0 + 0.05);
+    g.gain.setValueAtTime(0.11, t0 + 0.98);
+    g.gain.exponentialRampToValueAtTime(0.0005, t0 + 1.18);
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t0);
+    osc.stop(t0 + 1.22);
+  }
+
+  public playHitchCouple(): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    const t0 = this.ctx.currentTime;
+    // Heavy metallic fifth-wheel kingpin clunk
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(145, t0);
+    osc.frequency.exponentialRampToValueAtTime(42, t0 + 0.16);
+    g.gain.setValueAtTime(0.28, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.22);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t0);
+    osc.stop(t0 + 0.24);
+    // Air line pressurize hiss right after latching
+    if (this.airBrakeBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.airBrakeBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 3100;
+      bp.Q.value = 0.85;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.0005, t0 + 0.14);
+      ng.gain.linearRampToValueAtTime(0.14, t0 + 0.18);
+      ng.gain.exponentialRampToValueAtTime(0.001, t0 + 0.56);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t0 + 0.14);
+    }
+  }
+
+  public playDoorPneumatic(opening: boolean): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    const t0 = this.ctx.currentTime;
+    if (this.airBrakeBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.airBrakeBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = opening ? 2400 : 1850;
+      bp.Q.value = 1.1;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.0005, t0);
+      ng.gain.linearRampToValueAtTime(0.12, t0 + 0.03);
+      ng.gain.exponentialRampToValueAtTime(0.001, t0 + 0.34);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t0);
+    }
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(opening ? 96 : 120, t0 + (opening ? 0.02 : 0.24));
+    osc.frequency.exponentialRampToValueAtTime(48, t0 + (opening ? 0.14 : 0.36));
+    g.gain.setValueAtTime(0.12, t0 + (opening ? 0.02 : 0.24));
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + (opening ? 0.15 : 0.38));
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t0 + (opening ? 0.02 : 0.24));
+    osc.stop(t0 + (opening ? 0.17 : 0.4));
+  }
+
+  public playCbRadioChirp(): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    const t0 = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(2150, t0);
+    osc.frequency.setValueAtTime(1620, t0 + 0.045);
+    g.gain.setValueAtTime(0.08, t0);
+    g.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.095);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t0);
+    osc.stop(t0 + 0.1);
+    if (this.relayBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.relayBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2600;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.07, t0 + 0.05);
+      ng.gain.exponentialRampToValueAtTime(0.001, t0 + 0.11);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t0 + 0.05);
+    }
+  }
+
+  public playRemoteHornGreeting(gain01: number, pitchHz = 210): void {
+    if (!this.started || this.suspended || !this.ctx || !this.masterGain || this.muted) return;
+    const vol = Math.max(0.02, Math.min(0.24, gain01 * 0.22));
+    const t0 = this.ctx.currentTime;
+    const bursts = [
+      { offset: 0, dur: 0.18 },
+      { offset: 0.24, dur: 0.26 },
+    ];
+    bursts.forEach(({ offset, dur }) => {
+      if (!this.ctx || !this.masterGain) return;
+      [pitchHz, pitchHz * 1.26].forEach((freq, idx) => {
+        if (!this.ctx || !this.masterGain) return;
+        const osc = this.ctx.createOscillator();
+        const lp = this.ctx.createBiquadFilter();
+        const g = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, t0 + offset);
+        lp.type = 'lowpass';
+        lp.frequency.value = 950 + gain01 * 700;
+        const v = vol * (idx === 0 ? 0.6 : 0.45);
+        g.gain.setValueAtTime(0.0005, t0 + offset);
+        g.gain.linearRampToValueAtTime(v, t0 + offset + 0.02);
+        g.gain.setValueAtTime(v, t0 + offset + dur - 0.04);
+        g.gain.exponentialRampToValueAtTime(0.0005, t0 + offset + dur);
+        osc.connect(lp);
+        lp.connect(g);
+        g.connect(this.masterGain);
+        osc.start(t0 + offset);
+        osc.stop(t0 + offset + dur + 0.02);
+      });
+    });
+  }
+
   private playClick(freq: number, volume: number): void {
     if (!this.started || !this.ctx || !this.masterGain || this.muted) return;
     const osc = this.ctx.createOscillator();

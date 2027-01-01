@@ -218,6 +218,7 @@ export interface WheelSettings {
   volumetricBeams: boolean;
   particlesEnabled: boolean;
   ambientVolume: number; // 0 .. 1
+  trafficEnabled?: boolean;
 }
 
 export interface ActiveJobState {
@@ -258,9 +259,64 @@ export interface SaveData {
   wheelSettings: WheelSettings;
   driverName?: string;
   driverAppearance?: DriverAppearance;
+  ownedSoundSystemIds?: string[];
+  truckSoundSystems?: Record<string, string | null>;
+  soundSystemSettings?: SoundSystemSettings;
   mobilePerfV2?: boolean;
   mobilePerfV3?: boolean;
   mobilePerfV4?: boolean;
+}
+
+export type SoundSystemCategory =
+  | 'cabin_sub'
+  | 'spl_wall'
+  | 'line_array'
+  | 'hi_fi'
+  | 'exterior_show';
+
+export type SoundSystemChassisStyle =
+  | 'twin_sub_box'
+  | 'quad_spl_wall'
+  | 'octa_concert_wall'
+  | 'trunk_amp_rack'
+  | 'overhead_line_array'
+  | 'corner_bass_cannon';
+
+export type SoundSystemLedMode = 'bass_pulse' | 'rainbow' | 'solid' | 'off';
+
+export interface SoundSystemSpec {
+  id: string;
+  brand: string;
+  model: string;
+  name: string;
+  category: SoundSystemCategory;
+  chassisStyle: SoundSystemChassisStyle;
+  rmsWatts: number;
+  peakWatts: number;
+  subCount: number;
+  subInch: number;
+  tweeterCount: number;
+  ampCount: number;
+  price: number;
+  cabinetColor: string;
+  coneColor: string;
+  accentHex: string;
+  ledHex: string;
+  finish: 'carbon' | 'piano_black' | 'brushed_alu' | 'matte_kevlar' | 'custom_acrylic';
+  slot: 'sleeper_wall' | 'overhead_bar' | 'rear_lounge';
+  description: string;
+}
+
+export interface SoundSystemSettings {
+  enabled: boolean;
+  bassGainDb: number; // -6 .. +15
+  subFreqHz: number; // 35 .. 120
+  midGainDb: number; // -8 .. +8
+  trebleGainDb: number; // -8 .. +10
+  loudness: boolean;
+  cabReverb: number; // 0 .. 1
+  ledMode: SoundSystemLedMode;
+  exteriorAudible: boolean;
 }
 
 export type DriverHeadStyle = 'cap' | 'beanie' | 'hair';
@@ -371,10 +427,35 @@ export interface HudSnapshot {
   passengerCount: number;
   maxPassengers: number;
   boardingAvailable: boolean;
+  busDoorsOpen?: boolean;
+  loadingProgress?: number | null;
+  policeRadarAlert?: {
+    active: boolean;
+    speedLimitKmh: number;
+    distanceM: number;
+    finedRecently: boolean;
+  } | null;
+  trafficLightAhead?: {
+    state: 'red' | 'yellow' | 'green';
+    distanceM: number;
+  } | null;
+  tollPlazaAhead?: {
+    distanceM: number;
+    feeTry: number;
+    paidRecently: boolean;
+  } | null;
   nextPrayerLabel?: string;
   nextPrayerTime?: string;
   ezanActive?: boolean;
   ezanPrayerName?: string;
+  trafficEnabled?: boolean;
+}
+
+export interface ConvoyJobShare {
+  job: FreightJob;
+  sharedById: string;
+  sharedByName: string;
+  sharedAt: number;
 }
 
 export interface RemotePlayerState {
@@ -392,6 +473,7 @@ export interface RemotePlayerState {
   brake: boolean;
   leftSignal: boolean;
   rightSignal: boolean;
+  hornActive?: boolean;
   onFoot?: boolean;
   driverX?: number;
   driverZ?: number;
@@ -413,6 +495,7 @@ export interface RoomInfo {
   maxPlayers: number;
   playerCount: number;
   createdAt: number;
+  activeConvoyJob?: ConvoyJobShare | null;
 }
 
 export interface PublicRoomSummary {
@@ -434,6 +517,7 @@ export interface RoomChatMessage {
   text: string;
   createdAt: number;
   system?: boolean;
+  channel?: 'chat' | 'radio';
 }
 
 export interface TouchInputState {

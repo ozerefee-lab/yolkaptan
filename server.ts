@@ -65,6 +65,7 @@ interface PlayerRecord {
   brake: boolean;
   leftSignal: boolean;
   rightSignal: boolean;
+  hornActive?: boolean;
   onFoot?: boolean;
   driverX?: number;
   driverZ?: number;
@@ -81,6 +82,30 @@ interface ChatMessageRecord {
   text: string;
   createdAt: number;
   system?: boolean;
+  channel?: 'chat' | 'radio';
+}
+
+interface ConvoyJobPayload {
+  id: string;
+  cargoName: string;
+  category: 'standard' | 'cold' | 'heavy' | 'hazmat' | 'timber' | 'passenger';
+  trailerType: 'box' | 'reefer' | 'tanker' | 'timber' | 'container' | 'lowbed' | 'passenger';
+  originCityId: string;
+  destinationCityId: string;
+  distanceKm: number;
+  worldDistanceM: number;
+  weightTons: number;
+  baseReward: number;
+  timeBonusSec: number;
+  trailerColor: string;
+  fragile: boolean;
+}
+
+interface ConvoyJobShareRecord {
+  job: ConvoyJobPayload;
+  sharedById: string;
+  sharedByName: string;
+  sharedAt: number;
 }
 
 interface RoomState {
@@ -96,6 +121,7 @@ interface RoomState {
   createdAt: number;
   players: Map<string, ClientSession>;
   chatHistory: ChatMessageRecord[];
+  activeConvoyJob: ConvoyJobShareRecord | null;
 }
 
 interface ClientSession {
@@ -105,6 +131,8 @@ interface ClientSession {
   lastMsgMs: number;
   lastChatMs: number;
   lastDmMs: number;
+  lastHornMs: number;
+  lastJobShareMs: number;
   alive: boolean;
 }
 
@@ -319,6 +347,38 @@ function generateUniqueRoomCode(existingRooms: Map<string, RoomState>): string {
   return `TR${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
+const VALID_JOB_CATEGORIES = new Set(['standard', 'cold', 'heavy', 'hazmat', 'timber', 'passenger']);
+const VALID_TRAILER_TYPES = new Set(['box', 'reefer', 'tanker', 'timber', 'container', 'lowbed', 'passenger']);
+
+function sanitizeConvoyJob(raw: unknown): ConvoyJobPayload | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' ? r.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) : '';
+  const cargoName = typeof r.cargoName === 'string' ? r.cargoName.replace(/[<>]/g, '').trim().slice(0, 48) : '';
+  const originCityId = sanitizeCityId(r.originCityId);
+  const destinationCityId = sanitizeCityId(r.destinationCityId);
+  if (!id || !cargoName || !originCityId || !destinationCityId || originCityId === destinationCityId) {
+    return null;
+  }
+  const catRaw = typeof r.category === 'string' ? r.category : 'standard';
+  const trRaw = typeof r.trailerType === 'string' ? r.trailerType : 'box';
+  return {
+    id,
+    cargoName,
+    category: (VALID_JOB_CATEGORIES.has(catRaw) ? catRaw : 'standard') as ConvoyJobPayload['category'],
+    trailerType: (VALID_TRAILER_TYPES.has(trRaw) ? trRaw : 'box') as ConvoyJobPayload['trailerType'],
+    originCityId,
+    destinationCityId,
+    distanceKm: Math.round(clampFinite(r.distanceKm, 20, 4000, 240)),
+    worldDistanceM: Math.round(clampFinite(r.worldDistanceM, 50, 15000, 650)),
+    weightTons: Math.round(clampFinite(r.weightTons, 2, 65, 18)),
+    baseReward: Math.round(clampFinite(r.baseReward, 1000, 250000, 18000)),
+    timeBonusSec: Math.round(clampFinite(r.timeBonusSec, 60, 3600, 320)),
+    trailerColor: sanitizeHex(r.trailerColor),
+    fragile: Boolean(r.fragile),
+  };
+}
+
 function toRoomInfo(room: RoomState) {
   return {
     code: room.code,
@@ -332,6 +392,7 @@ function toRoomInfo(room: RoomState) {
     maxPlayers: room.maxPlayers,
     playerCount: room.players.size,
     createdAt: room.createdAt,
+    activeConvoyJob: room.activeConvoyJob,
   };
 }
 
@@ -715,6 +776,8 @@ async function startServer(): Promise<void> {
       lastMsgMs: 0,
       lastChatMs: 0,
       lastDmMs: 0,
+      lastHornMs: 0,
+      lastJobShareMs: 0,
       alive: true,
     };
 
@@ -739,6 +802,7 @@ async function startServer(): Promise<void> {
         brake: Boolean(parsed.brake),
         leftSignal: Boolean(parsed.leftSignal),
         rightSignal: Boolean(parsed.rightSignal),
+        hornActive: Boolean(parsed.hornActive),
         onFoot: Boolean(parsed.onFoot),
         driverX: clampFinite(parsed.driverX, -2500, 2500, clampFinite(parsed.x, -2500, 2500, 0)),
         driverZ: clampFinite(parsed.driverZ, -2500, 2500, clampFinite(parsed.z, -2500, 2500, 0)),
@@ -861,6 +925,7 @@ async function startServer(): Promise<void> {
           createdAt: now,
           players: new Map(),
           chatHistory: [],
+          activeConvoyJob: null,
         };
         rooms.set(code, room);
         enterRoom(room, parsed, now);
@@ -904,6 +969,7 @@ async function startServer(): Promise<void> {
             createdAt: now,
             players: new Map(),
             chatHistory: [],
+            activeConvoyJob: null,
           };
           rooms.set(code, room);
         } else {
@@ -952,12 +1018,71 @@ async function startServer(): Promise<void> {
         if (!text) return;
         const room = rooms.get(session.player.room);
         if (!room) return;
+        const channel = parsed.channel === 'radio' ? 'radio' : 'chat';
         pushRoomChat(room, {
           id: `msg-${now}-${crypto.randomBytes(3).toString('hex')}`,
           senderId: session.player.id,
           senderName: session.player.name,
           text,
           createdAt: now,
+          channel,
+        });
+        return;
+      }
+
+      if (type === 'convoy:horn') {
+        if (!session.player) return;
+        if (now - session.lastHornMs < 550) return;
+        session.lastHornMs = now;
+        const p = session.player;
+        const hx = clampFinite(parsed.x, -2500, 2500, p.x);
+        const hz = clampFinite(parsed.z, -2500, 2500, p.z);
+        const truckId = typeof parsed.truckId === 'string' ? sanitizeTruckId(parsed.truckId) : p.truckId;
+        broadcastToRoom(
+          p.room,
+          {
+            type: 'convoy:horn',
+            fromId: p.id,
+            fromName: p.name,
+            truckId,
+            x: hx,
+            z: hz,
+          },
+          p.id
+        );
+        return;
+      }
+
+      if (type === 'convoy:job') {
+        if (!session.player) return;
+        if (now - session.lastJobShareMs < 900) return;
+        session.lastJobShareMs = now;
+        const p = session.player;
+        const room = rooms.get(p.room);
+        if (!room) return;
+
+        if (parsed.job === null) {
+          room.activeConvoyJob = null;
+          broadcastToRoom(p.room, { type: 'room:update', roomInfo: toRoomInfo(room) });
+          return;
+        }
+        const cleanJob = sanitizeConvoyJob(parsed.job);
+        if (!cleanJob) return;
+        room.activeConvoyJob = {
+          job: cleanJob,
+          sharedById: p.id,
+          sharedByName: p.name,
+          sharedAt: now,
+        };
+        broadcastToRoom(p.room, { type: 'room:update', roomInfo: toRoomInfo(room) });
+        pushRoomChat(room, {
+          id: `sys-${now}-${crypto.randomBytes(2).toString('hex')}`,
+          senderId: 'system',
+          senderName: 'Konvoy',
+          text: `📦 ${p.name} konvoy yükü paylaştı: ${cleanJob.cargoName}`,
+          createdAt: now,
+          system: true,
+          channel: 'radio',
         });
         return;
       }
@@ -978,6 +1103,7 @@ async function startServer(): Promise<void> {
         p.brake = Boolean(parsed.brake);
         p.leftSignal = Boolean(parsed.leftSignal);
         p.rightSignal = Boolean(parsed.rightSignal);
+        p.hornActive = Boolean(parsed.hornActive);
         p.onFoot = Boolean(parsed.onFoot);
         if (typeof parsed.driverX === 'number') p.driverX = clampFinite(parsed.driverX, -2500, 2500, p.x);
         if (typeof parsed.driverZ === 'number') p.driverZ = clampFinite(parsed.driverZ, -2500, 2500, p.z);

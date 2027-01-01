@@ -7,10 +7,18 @@ import { TRUCK_CATALOG } from '../game/catalog';
 import { getTargetRideHeightOffset } from '../game/physics';
 import { buildTruckRig, type BuiltTruckRig } from '../game/truckBuilder';
 import { createRawConcreteNormalMap } from '../game/proceduralPBR';
-import type { LiveryId, SuspensionSettings, TruckAccessories, TruckSpec } from '../game/types';
+import type {
+  LiveryId,
+  SoundSystemSettings,
+  SoundSystemSpec,
+  SuspensionSettings,
+  TruckAccessories,
+  TruckSpec,
+} from '../game/types';
 
 export interface GarageShowroom3DHandle {
   exportActiveGlb: (filenameBase?: string) => Promise<void>;
+  stepInterior: (forward: number, strafe: number) => void;
 }
 
 interface GarageShowroom3DProps {
@@ -19,6 +27,10 @@ interface GarageShowroom3DProps {
   livery: LiveryId;
   accessories: TruckAccessories;
   suspension?: SuspensionSettings;
+  soundSystem?: SoundSystemSpec | null;
+  soundSettings?: SoundSystemSettings;
+  viewMode?: 'exterior' | 'interior';
+  bassPulseProvider?: () => number;
   /** Optional click callback for clicking background gallery trucks (future/raycast) */
   onSelectBgTruck?: (truckId: string) => void;
 }
@@ -126,14 +138,18 @@ interface ShowroomInternals {
   turntableGroup: THREE.Group;
   activeRig: BuiltTruckRig | null;
   activeTruckId: string;
+  activeSoundId: string | null;
   bgTrucks: THREE.Group[];
   requestRender: () => void;
+  setViewMode: (mode: 'exterior' | 'interior') => void;
+  stepInterior: (forward: number, strafe: number) => void;
   setTruckVisuals: (
     spec: TruckSpec,
     paintHex: string,
     livery: LiveryId,
     accessories: TruckAccessories,
-    suspension?: SuspensionSettings
+    suspension?: SuspensionSettings,
+    soundSystem?: SoundSystemSpec | null
   ) => void;
 }
 
@@ -145,6 +161,10 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
       livery,
       accessories,
       suspension,
+      soundSystem,
+      soundSettings,
+      viewMode = 'exterior',
+      bassPulseProvider,
       onSelectBgTruck,
     },
     ref
@@ -153,6 +173,10 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
     const internalsRef = useRef<ShowroomInternals | null>(null);
     const onSelectBgTruckRef = useRef(onSelectBgTruck);
     onSelectBgTruckRef.current = onSelectBgTruck;
+    const bassProviderRef = useRef(bassPulseProvider);
+    bassProviderRef.current = bassPulseProvider;
+    const soundSettingsRef = useRef(soundSettings);
+    soundSettingsRef.current = soundSettings;
 
     useImperativeHandle(ref, () => ({
       exportActiveGlb: async (filenameBase?: string) => {
@@ -183,11 +207,30 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 1500);
       },
+      stepInterior: (forward: number, strafe: number) => {
+        internalsRef.current?.stepInterior(forward, strafe);
+      },
     }));
 
   // Store latest initial props in refs for first mount
-  const initPropsRef = useRef({ selectedTruck, paintHex, livery, accessories, suspension });
-  initPropsRef.current = { selectedTruck, paintHex, livery, accessories, suspension };
+  const initPropsRef = useRef({
+    selectedTruck,
+    paintHex,
+    livery,
+    accessories,
+    suspension,
+    soundSystem,
+    viewMode,
+  });
+  initPropsRef.current = {
+    selectedTruck,
+    paintHex,
+    livery,
+    accessories,
+    suspension,
+    soundSystem,
+    viewMode,
+  };
 
   useEffect(() => {
     const container = mountRef.current;
@@ -229,7 +272,7 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
     scene.environment = envRT.texture;
     pmrem.dispose();
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.2, 120);
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.08, 120);
 
     // Balanced warm/cool studio dealership lighting rig
     const hemi = new THREE.HemisphereLight(0xcbe2ff, 0x262930, 0.95);
@@ -448,7 +491,7 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
       bgRigs.push(rig);
     }
 
-    // Orbit camera state (drag/touch to inspect truck 360°, wheel to zoom)
+    // Orbit + Interior Walk-In camera state
     let yaw = 0.56;
     let targetYaw = 0.56;
     let pitch = 0.20;
@@ -457,7 +500,83 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
     let targetDistance = 13.8;
     const lookTarget = new THREE.Vector3(-0.35, 1.55, 0);
 
+    let currentViewMode: 'exterior' | 'interior' = initPropsRef.current.viewMode;
+    let intYaw = Math.PI; // Facing toward rear wall (-Z) where subwoofers sit
+    let targetIntYaw = Math.PI;
+    let intPitch = -0.06;
+    let targetIntPitch = -0.06;
+    const intPos = new THREE.Vector3(0, 2.5, 1.2);
+    const targetIntPos = new THREE.Vector3(0, 2.5, 1.2);
+    const _intForward = new THREE.Vector3();
+    const _intRight = new THREE.Vector3();
+    const _intLook = new THREE.Vector3();
+
+    const resetInteriorPose = () => {
+      const st = internalsRef.current;
+      const rig = st?.activeRig;
+      if (!rig) return;
+      const stand = rig.interiorStandLocalPos ?? new THREE.Vector3(0, 2.4, 1.2);
+      const focus = rig.interiorFocusLocalPos ?? new THREE.Vector3(0, 2.1, -0.5);
+      // Root sits at y = 0.22 inside turntable
+      const worldStandX = stand.x;
+      const worldStandY = stand.y + 0.22;
+      const worldStandZ = stand.z;
+      targetIntPos.set(worldStandX, worldStandY, worldStandZ);
+      intPos.copy(targetIntPos);
+      const dx = focus.x - stand.x;
+      const dy = focus.y - stand.y;
+      const dz = focus.z - stand.z;
+      targetIntYaw = Math.atan2(dx, dz);
+      intYaw = targetIntYaw;
+      targetIntPitch = Math.atan2(dy, Math.max(0.1, Math.hypot(dx, dz)));
+      intPitch = targetIntPitch;
+    };
+
+    const setViewMode = (mode: 'exterior' | 'interior') => {
+      if (currentViewMode === mode) return;
+      currentViewMode = mode;
+      const targetFov = mode === 'interior' ? 64 : 42;
+      if (camera.fov !== targetFov) {
+        camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+      }
+      if (mode === 'interior') {
+        resetInteriorPose();
+      }
+      internalsRef.current?.requestRender();
+    };
+
+    const stepInterior = (forward: number, strafe: number) => {
+      if (currentViewMode !== 'interior') return;
+      const st = internalsRef.current;
+      const rig = st?.activeRig;
+      const isBus = initPropsRef.current.selectedTruck.vehicleType === 'bus';
+      _intForward.set(Math.sin(targetIntYaw), 0, Math.cos(targetIntYaw)).normalize();
+      _intRight.set(Math.cos(targetIntYaw), 0, -Math.sin(targetIntYaw)).normalize();
+      targetIntPos.addScaledVector(_intForward, forward * 0.42);
+      targetIntPos.addScaledVector(_intRight, strafe * 0.36);
+
+      // Keep walk bounds safely inside truck cab or bus passenger cabin!
+      const stand = rig?.interiorStandLocalPos ?? new THREE.Vector3(0, 2.4, 1.2);
+      const maxZSpan = isBus ? 4.4 : 1.15;
+      const maxXSpan = isBus ? 0.65 : 0.72;
+      targetIntPos.x = Math.max(-maxXSpan, Math.min(maxXSpan, targetIntPos.x));
+      targetIntPos.z = Math.max(stand.z - maxZSpan, Math.min(stand.z + (isBus ? 2.2 : 0.55), targetIntPos.z));
+      internalsRef.current?.requestRender();
+    };
+
     const updateCamera = () => {
+      if (currentViewMode === 'interior') {
+        const clampedP = Math.max(-1.05, Math.min(1.05, intPitch));
+        camera.position.copy(intPos);
+        _intLook.set(
+          intPos.x + Math.sin(intYaw) * Math.cos(clampedP) * 2.0,
+          intPos.y + Math.sin(clampedP) * 2.0,
+          intPos.z + Math.cos(intYaw) * Math.cos(clampedP) * 2.0
+        );
+        camera.lookAt(_intLook);
+        return;
+      }
       const clampedPitch = Math.max(0.08, Math.min(0.68, pitch));
       const clampedDist = Math.max(7.0, Math.min(22.0, distance));
       camera.position.set(
@@ -469,12 +588,13 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
     };
     updateCamera();
 
-    // Coalesced on-demand renderer paced cleanly on software WebGL
+    // Coalesced on-demand + active audio-pulse renderer
     let frameId = 0;
     let disposed = false;
     let renderBusy = false;
     let renderDirty = false;
     let animating = false;
+    const startMs = performance.now();
 
     const afterDraw = (cb: () => void) => {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -511,17 +631,47 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
           yaw = targetYaw;
           pitch = targetPitch;
           distance = targetDistance;
+          intYaw = targetIntYaw;
+          intPitch = targetIntPitch;
+          intPos.copy(targetIntPos);
           animating = false;
         } else {
           const k = 0.16;
-          yaw += (targetYaw - yaw) * k;
-          pitch += (targetPitch - pitch) * k;
-          distance += (targetDistance - distance) * k;
-          animating =
-            Math.abs(targetYaw - yaw) > 0.002 ||
-            Math.abs(targetPitch - pitch) > 0.002 ||
-            Math.abs(targetDistance - distance) > 0.01;
+          if (currentViewMode === 'interior') {
+            intYaw += (targetIntYaw - intYaw) * k;
+            intPitch += (targetIntPitch - intPitch) * k;
+            intPos.lerp(targetIntPos, k);
+            animating =
+              Math.abs(targetIntYaw - intYaw) > 0.002 ||
+              Math.abs(targetIntPitch - intPitch) > 0.002 ||
+              intPos.distanceToSquared(targetIntPos) > 0.0004;
+          } else {
+            yaw += (targetYaw - yaw) * k;
+            pitch += (targetPitch - pitch) * k;
+            distance += (targetDistance - distance) * k;
+            animating =
+              Math.abs(targetYaw - yaw) > 0.002 ||
+              Math.abs(targetPitch - pitch) > 0.002 ||
+              Math.abs(targetDistance - distance) > 0.01;
+          }
         }
+
+        // Live 3D sound system excursion + RGB LED pulse when sound system is mounted
+        const st = internalsRef.current;
+        if (st?.activeRig && st.activeSoundId) {
+          const tSec = (performance.now() - startMs) * 0.001;
+          const liveBass = bassProviderRef.current ? bassProviderRef.current() : 0;
+          // Gentle showroom showcase groove when radio is idle so subwoofers visibly respond in interior view
+          const previewPulse =
+            liveBass > 0.02
+              ? liveBass
+              : Math.pow(Math.max(0, Math.sin(tSec * 4.2)), 4) * 0.52;
+          st.activeRig.updateSoundSystemAudio?.(previewPulse, tSec, soundSettingsRef.current);
+          if (!isSoftwareGl && (currentViewMode === 'interior' || liveBass > 0.02)) {
+            animating = true;
+          }
+        }
+
         updateCamera();
         renderer.render(scene, camera);
 
@@ -541,7 +691,8 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
       pHex: string,
       liv: LiveryId,
       acc: TruckAccessories,
-      susp?: SuspensionSettings
+      susp?: SuspensionSettings,
+      sndSpec?: SoundSystemSpec | null
     ) => {
       const st = internalsRef.current;
       if (!st) return;
@@ -551,16 +702,26 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
           turntableGroup.remove(st.activeRig.root);
           st.activeRig.dispose();
         }
+        // Always build interior for active showcase vehicle so "Içe Gir" works on mobile too!
         const rig = buildTruckRig(spec, pHex, {
           lightweight: isLowEnd,
-          skipInterior: isMobile,
+          skipInterior: false,
         });
         rig.root.position.set(0, 0.22, 0);
         turntableGroup.add(rig.root);
         st.activeRig = rig;
         st.activeTruckId = spec.id;
+        st.activeSoundId = null;
         targetDistance = spec.vehicleType === 'bus' ? 17.8 : 13.8;
         lookTarget.y = spec.vehicleType === 'bus' ? 1.85 : 1.55;
+        if (currentViewMode === 'interior') {
+          resetInteriorPose();
+        }
+      }
+      const nextSoundId = sndSpec?.id ?? null;
+      if (st.activeSoundId !== nextSoundId || modelChanged) {
+        st.activeSoundId = nextSoundId;
+        st.activeRig!.setSoundSystem?.(sndSpec ?? null);
       }
       st.activeRig!.applyLivery(liv, pHex);
       st.activeRig!.applyAccessories(acc);
@@ -584,8 +745,11 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
       turntableGroup,
       activeRig: null,
       activeTruckId: '',
+      activeSoundId: null,
       bgTrucks,
       requestRender,
+      setViewMode,
+      stepInterior,
       setTruckVisuals,
     };
 
@@ -595,7 +759,8 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
       initPropsRef.current.paintHex,
       initPropsRef.current.livery,
       initPropsRef.current.accessories,
-      initPropsRef.current.suspension
+      initPropsRef.current.suspension,
+      initPropsRef.current.soundSystem
     );
 
     // Drag/Touch orbit controls + Wheel zoom + Raycast click on background showroom trucks
@@ -626,8 +791,13 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
       if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
       lastX = e.clientX;
       lastY = e.clientY;
-      targetYaw -= dx * 0.0075;
-      targetPitch = Math.max(0.08, Math.min(0.68, targetPitch + dy * 0.0055));
+      if (currentViewMode === 'interior') {
+        targetIntYaw -= dx * 0.007;
+        targetIntPitch = Math.max(-1.05, Math.min(1.05, targetIntPitch - dy * 0.005));
+      } else {
+        targetYaw -= dx * 0.0075;
+        targetPitch = Math.max(0.08, Math.min(0.68, targetPitch + dy * 0.0055));
+      }
       requestRender();
     };
     const onPointerUp = (e: PointerEvent) => {
@@ -639,7 +809,7 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
       } catch {
         // ignore
       }
-      if (!moved && onSelectBgTruckRef.current) {
+      if (currentViewMode === 'exterior' && !moved && onSelectBgTruckRef.current) {
         const rect = dom.getBoundingClientRect();
         const ndc = new THREE.Vector2(
           ((e.clientX - rect.left) / rect.width) * 2 - 1,
@@ -659,8 +829,12 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      targetDistance = Math.max(7.0, Math.min(22.0, targetDistance + e.deltaY * 0.008));
-      requestRender();
+      if (currentViewMode === 'interior') {
+        stepInterior(e.deltaY < 0 ? 1 : -1, 0);
+      } else {
+        targetDistance = Math.max(7.0, Math.min(22.0, targetDistance + e.deltaY * 0.008));
+        requestRender();
+      }
     };
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
@@ -698,16 +872,21 @@ export const GarageShowroom3D = forwardRef<GarageShowroom3DHandle, GarageShowroo
     };
   }, []);
 
-  // Update turntable 3D vehicle live when selection, paint, livery, accessories, or suspension change
+  // Update turntable 3D vehicle live when selection, paint, livery, accessories, suspension, or sound system change
   useEffect(() => {
     internalsRef.current?.setTruckVisuals(
       selectedTruck,
       paintHex,
       livery,
       accessories,
-      suspension
+      suspension,
+      soundSystem
     );
-  }, [selectedTruck, paintHex, livery, accessories, suspension]);
+  }, [selectedTruck, paintHex, livery, accessories, suspension, soundSystem]);
+
+  useEffect(() => {
+    internalsRef.current?.setViewMode(viewMode);
+  }, [viewMode]);
 
   return <div ref={mountRef} className="absolute inset-0 w-full h-full" />;
   }

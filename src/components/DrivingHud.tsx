@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Car,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -8,6 +9,7 @@ import {
   CloudLightning,
   CloudRain,
   Compass,
+  DoorOpen,
   Droplets,
   Footprints,
   Fuel,
@@ -22,6 +24,9 @@ import {
   Pause,
   Phone,
   Plus,
+  Radio,
+  Send,
+  ShieldAlert,
   Siren,
   Sliders,
   Smartphone,
@@ -34,7 +39,14 @@ import {
   X,
 } from 'lucide-react';
 import { formatMoneyTRY } from '../game/economy';
-import type { HudSnapshot, RemotePlayerState, WeatherType } from '../game/types';
+import type {
+  ConvoyJobShare,
+  FreightJob,
+  HudSnapshot,
+  RemotePlayerState,
+  RoomChatMessage,
+  WeatherType,
+} from '../game/types';
 import {
   CITY_HUBS,
   findRouteBetweenCities,
@@ -89,6 +101,14 @@ interface DrivingHudProps {
   remotePlayers?: RemotePlayerState[];
   wheelRotationDeg?: number;
   onBoardPassengers?: () => void;
+  onToggleBusDoors?: () => void;
+  convoyJob?: ConvoyJobShare | null;
+  onAcceptConvoyJob?: (job: FreightJob) => void;
+  onShareActiveJob?: () => void;
+  mpChatMessages?: RoomChatMessage[];
+  onSendCbRadio?: (text: string) => void;
+  selfMpId?: string | null;
+  onToggleTraffic?: () => void;
 }
 
 const WEATHER_LABELS: Record<WeatherType, string> = {
@@ -151,25 +171,50 @@ export const DrivingHud = memo(function DrivingHud({
   remotePlayers = [],
   wheelRotationDeg = 900,
   onBoardPassengers,
+  onToggleBusDoors,
+  convoyJob = null,
+  onAcceptConvoyJob,
+  onShareActiveJob,
+  mpChatMessages = [],
+  onSendCbRadio,
+  selfMpId = null,
+  onToggleTraffic,
 }: DrivingHudProps) {
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapBgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapBgKeyRef = useRef<string>('');
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const cbScrollRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [cbOpen, setCbOpen] = useState(false);
+  const [cbInput, setCbInput] = useState('');
 
-  // Close side feature menu on outside click or Escape
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!mpConnected && cbOpen) {
+      setCbOpen(false);
+    }
+  }, [mpConnected, cbOpen]);
+
+  useEffect(() => {
+    if (cbOpen && cbScrollRef.current) {
+      cbScrollRef.current.scrollTop = cbScrollRef.current.scrollHeight;
+    }
+  }, [cbOpen, mpChatMessages.length]);
+
+  // Close side feature menu or CB drawer on outside click or Escape
+  useEffect(() => {
+    if (!menuOpen && !cbOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
+        setCbOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
         e.stopPropagation();
         setMenuOpen(false);
+        setCbOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -178,7 +223,7 @@ export const DrivingHud = memo(function DrivingHud({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [menuOpen]);
+  }, [menuOpen, cbOpen]);
 
   // Draw crisp live Turkey GPS minimap (static map & Dijkstra roads cached offscreen; per-tick only blits background + player chevron)
   useEffect(() => {
@@ -454,8 +499,59 @@ export const DrivingHud = memo(function DrivingHud({
                   </button>
                 </div>
               )}
+              {mpConnected &&
+                hud.activeJob &&
+                onShareActiveJob &&
+                (!convoyJob ||
+                  convoyJob.job.cargoName !== hud.activeJob.cargoName ||
+                  convoyJob.job.destinationCityId !== hud.activeJob.destinationId) && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onShareActiveJob();
+                    }}
+                    className="pointer-events-auto mt-1.5 w-full py-1 px-2 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/45 text-cyan-200 text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Radio className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Yükü Konvoya Paylaş</span>
+                  </button>
+                )}
             </div>
           </div>
+
+          {/* Shared Convoy Job Join Banner */}
+          {mpConnected &&
+            convoyJob &&
+            onAcceptConvoyJob &&
+            (!hud.activeJob ||
+              hud.activeJob.cargoName !== convoyJob.job.cargoName ||
+              hud.activeJob.destinationId !== convoyJob.job.destinationCityId) && (
+              <div className="mt-1.5 w-[152px] sm:w-[196px] p-2 rounded-lg border border-cyan-400/60 bg-[#0b1926]/95 text-cyan-100 text-xs shadow-lg space-y-1 pointer-events-auto">
+                <div className="flex items-center gap-1 text-[10px] font-bold text-cyan-300 uppercase tracking-wider">
+                  <Users className="w-3 h-3 shrink-0" />
+                  <span className="truncate">Konvoy İşi · {convoyJob.sharedByName}</span>
+                </div>
+                <div className="text-[11px] font-semibold text-white truncate">
+                  {convoyJob.job.cargoName}
+                </div>
+                <div className="text-[10px] text-slate-300 truncate">
+                  → {CITY_HUBS.find((c) => c.id === convoyJob.job.destinationCityId)?.name ?? convoyJob.job.destinationCityId} · {formatMoneyTRY(convoyJob.job.baseReward)}
+                </div>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onAcceptConvoyJob(convoyJob.job);
+                  }}
+                  className="w-full py-1 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-[11px] font-bold cursor-pointer text-center transition-colors"
+                >
+                  Konvoya Katıl
+                </button>
+              </div>
+            )}
 
           {/* Riding Passenger or Boardable Vehicle Banners */}
           {hud.ridingDriverId && (
@@ -607,6 +703,32 @@ export const DrivingHud = memo(function DrivingHud({
             >
               <Camera className="w-4 h-4" />
             </button>
+            {onToggleTraffic && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Trafik Sistemi Aç/Kapat"
+                title={
+                  hud.trafficEnabled !== false
+                    ? 'Trafik Sistemi: Açık (Kapatmak için tıkla)'
+                    : 'Trafik Sistemi: Kapalı (Açmak için tıkla)'
+                }
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleTraffic();
+                }}
+                className={`h-9 px-2 sm:h-10 sm:px-2.5 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer shadow-md transition-colors ${
+                  hud.trafficEnabled !== false
+                    ? 'border-emerald-400/70 text-emerald-300 bg-[#0e1916]/90'
+                    : 'border-rose-400/60 text-rose-300 bg-[#1a1014]/90'
+                }`}
+              >
+                <Car className="w-4 h-4 shrink-0" />
+                <span className="hidden md:inline">
+                  {hud.trafficEnabled !== false ? 'Trafik Açık' : 'Trafik Kapalı'}
+                </span>
+              </button>
+            )}
             {onToggleOnFoot && (
               <button
                 type="button"
@@ -631,6 +753,47 @@ export const DrivingHud = memo(function DrivingHud({
                 <span>{hud.onFoot ? 'BİN' : 'İN'}</span>
               </button>
             )}
+            {hud.isBus && !hud.onFoot && onToggleBusDoors && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Otobüs Kapıları"
+                title={hud.busDoorsOpen ? 'Otobüs Kapılarını Kapat' : 'Otobüs Kapılarını Aç'}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleBusDoors();
+                }}
+                className={`h-9 px-2 sm:h-10 sm:px-2.5 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer shadow-md transition-colors ${
+                  hud.busDoorsOpen
+                    ? 'border-sky-400/80 text-sky-200 bg-sky-950/90'
+                    : 'border-white/15 text-slate-200 bg-[#0e131b]/90'
+                }`}
+              >
+                <DoorOpen className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Kapı</span>
+              </button>
+            )}
+            {mpConnected && onSendCbRadio && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Telsiz CB"
+                title="Konvoy Telsizi (CB Kanal 19)"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setMenuOpen(false);
+                  setCbOpen((prev) => !prev);
+                }}
+                className={`relative h-9 px-2 sm:h-10 sm:px-2.5 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-bold cursor-pointer shadow-md transition-colors ${
+                  cbOpen
+                    ? 'bg-cyan-500 border-cyan-300 text-slate-950'
+                    : 'bg-[#0e131b]/92 hover:bg-[#1a2230] border-cyan-400/50 text-cyan-300'
+                }`}
+              >
+                <Radio className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Telsiz</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -639,6 +802,7 @@ export const DrivingHud = memo(function DrivingHud({
               onClick={(e) => {
                 e.currentTarget.blur();
                 setMenuOpen(false);
+                setCbOpen(false);
                 onOpenMultiplayer();
               }}
               className={`relative flex items-center justify-center gap-1 h-9 px-2 sm:h-10 sm:px-2.5 rounded-lg border text-xs font-semibold cursor-pointer shadow-md ${
@@ -695,6 +859,7 @@ export const DrivingHud = memo(function DrivingHud({
               title="Tüm Özellikler"
               onClick={(e) => {
                 e.currentTarget.blur();
+                setCbOpen(false);
                 setMenuOpen((prev) => !prev);
               }}
               className={`relative flex items-center justify-center gap-1.5 h-9 px-2.5 sm:h-10 sm:px-3 rounded-lg border text-xs font-semibold cursor-pointer transition-colors shadow-md ${
@@ -720,6 +885,7 @@ export const DrivingHud = memo(function DrivingHud({
               onClick={(e) => {
                 e.currentTarget.blur();
                 setMenuOpen(false);
+                setCbOpen(false);
                 onPause();
               }}
               className="flex items-center justify-center h-9 w-9 sm:h-10 sm:w-10 rounded-lg bg-[#0e131b]/92 hover:bg-[#1a2230] border border-white/15 text-slate-100 cursor-pointer transition-colors shadow-md"
@@ -730,8 +896,115 @@ export const DrivingHud = memo(function DrivingHud({
             </button>
           </div>
 
-          {/* Collapsible Feature Drawer */}
-          {menuOpen ? (
+          {/* Collapsible CB Radio Drawer OR Feature Drawer */}
+          {cbOpen && mpConnected && onSendCbRadio ? (
+            <div
+              className="pointer-events-auto mt-1.5 w-[256px] sm:w-[290px] p-2.5 rounded-xl border border-cyan-400/40 bg-[#0b121b]/96 shadow-2xl flex flex-col gap-2"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-300">
+                  <Radio className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Telsiz · CB Kanal 19</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCbOpen(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  aria-label="Telsizi Kapat"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div
+                ref={cbScrollRef}
+                className="h-32 overflow-y-auto space-y-1.5 pr-1 text-[11px]"
+              >
+                {mpChatMessages.length === 0 ? (
+                  <div className="text-slate-500 text-center py-8">
+                    Kanal sessiz... Telsizden anons geçebilirsin.
+                  </div>
+                ) : (
+                  mpChatMessages.slice(-24).map((msg) => {
+                    const isMine = selfMpId && msg.senderId === selfMpId;
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`rounded px-2 py-1 leading-snug ${
+                          msg.system
+                            ? 'bg-amber-500/10 text-amber-200 border border-amber-400/20 text-[10px]'
+                            : msg.channel === 'radio'
+                            ? isMine
+                              ? 'bg-cyan-500/20 border border-cyan-400/35 text-cyan-100'
+                              : 'bg-slate-800/80 border border-cyan-500/25 text-slate-100'
+                            : 'bg-white/5 text-slate-200'
+                        }`}
+                      >
+                        {!msg.system && (
+                          <span className="font-bold text-cyan-300 mr-1">
+                            {msg.channel === 'radio' ? '📻 ' : ''}
+                            {msg.senderName}:
+                          </span>
+                        )}
+                        <span>{msg.text}</span>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1">
+                {[
+                  'İyi Yollar Kaptan 👋',
+                  'Dikkat Radar Var! 🚓',
+                  'Mola Verelim ☕',
+                  'Konvoy Hazır 🚚',
+                ].map((phrase) => (
+                  <button
+                    key={phrase}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onSendCbRadio(phrase);
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-400/30 text-[10px] text-cyan-200 cursor-pointer"
+                  >
+                    {phrase}
+                  </button>
+                ))}
+              </div>
+
+              <form
+                className="flex items-center gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = cbInput.trim();
+                  if (!clean) return;
+                  onSendCbRadio(clean);
+                  setCbInput('');
+                }}
+              >
+                <input
+                  type="text"
+                  value={cbInput}
+                  maxLength={140}
+                  onChange={(e) => setCbInput(e.target.value)}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  onKeyUp={(e) => e.stopPropagation()}
+                  placeholder="Telsiz mesajı yaz..."
+                  className="flex-1 min-w-0 px-2 py-1.5 rounded bg-black/40 border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="submit"
+                  className="h-7 w-7 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center justify-center cursor-pointer shrink-0"
+                  aria-label="Telsiz Gönder"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            </div>
+          ) : menuOpen ? (
             <div
               data-testid="hud-menu-drawer"
               className="pointer-events-auto mt-1.5 w-[248px] sm:w-[272px] p-2.5 rounded-xl border border-white/14 bg-[#0d131d]/96 shadow-2xl grid grid-cols-2 gap-1.5"
@@ -838,6 +1111,27 @@ export const DrivingHud = memo(function DrivingHud({
                 )}
                 <span className="truncate">{WEATHER_LABELS[hud.weather]}</span>
               </button>
+
+              {onToggleTraffic && (
+                <button
+                  type="button"
+                  onClick={() => onToggleTraffic()}
+                  className={`col-span-2 flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                    hud.trafficEnabled !== false
+                      ? 'bg-emerald-950/85 border-emerald-400/60 text-emerald-200 hover:bg-emerald-900/90'
+                      : 'bg-rose-950/80 border-rose-400/50 text-rose-200 hover:bg-rose-900/80'
+                  }`}
+                  aria-label="Trafik Sistemi Aç/Kapat"
+                >
+                  <span className="flex items-center gap-2">
+                    <Car className="w-4 h-4 shrink-0" />
+                    <span>Trafik Sistemi</span>
+                  </span>
+                  <span className="font-mono-num text-[11px] uppercase">
+                    {hud.trafficEnabled !== false ? 'Açık' : 'Kapalı'}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1258,6 +1552,81 @@ export const DrivingHud = memo(function DrivingHud({
                 : 'Asfalt Dışı — Hızınız Düşüyor'}
             </div>
           ) : null}
+
+          {/* Cargo Forklift Loading Progress */}
+          {hud.loadingProgress !== null && hud.loadingProgress !== undefined && (
+            <div className="mt-1.5 w-[212px] sm:w-[244px] px-2.5 py-1.5 rounded-md border border-amber-400/60 bg-[#1a1408]/95 text-amber-200 text-xs shadow-lg">
+              <div className="flex items-center justify-between font-semibold mb-1">
+                <span className="flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Yük Yükleniyor...</span>
+                </span>
+                <span className="font-mono-num">{hud.loadingProgress}%</span>
+              </div>
+              <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full bg-amber-400 transition-all duration-150"
+                  style={{ width: `${hud.loadingProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Police Speed Radar Alert */}
+          {hud.policeRadarAlert?.active && (
+            <div
+              className={`mt-1.5 px-3 py-1.5 rounded-md border font-display font-semibold text-xs tracking-wide flex items-center gap-2 shadow-lg ${
+                hud.policeRadarAlert.finedRecently ||
+                hud.speedKmh > hud.policeRadarAlert.speedLimitKmh + 10
+                  ? 'bg-rose-950/95 border-rose-400/80 text-rose-100 animate-pulse'
+                  : 'bg-sky-950/95 border-sky-400/65 text-sky-100'
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+              <span>
+                POLİS RADAR · {hud.policeRadarAlert.speedLimitKmh} km/s · {hud.policeRadarAlert.distanceM}m
+              </span>
+            </div>
+          )}
+
+          {/* Traffic Signal Ahead Indicator */}
+          {hud.trafficLightAhead && (
+            <div className="mt-1.5 px-3 py-1.5 rounded-md border border-white/15 bg-[#0e141f]/95 text-slate-100 font-display font-semibold text-xs flex items-center gap-2 shadow-lg">
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  hud.trafficLightAhead.state === 'red'
+                    ? 'bg-rose-500 shadow-[0_0_8px_#f43f5e]'
+                    : hud.trafficLightAhead.state === 'yellow'
+                    ? 'bg-amber-400 shadow-[0_0_8px_#fbbf24]'
+                    : 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                }`}
+              />
+              <span>
+                {hud.trafficLightAhead.state === 'red'
+                  ? `Kırmızı Işık · Dur (${hud.trafficLightAhead.distanceM}m)`
+                  : hud.trafficLightAhead.state === 'yellow'
+                  ? `Sarı Işık · Dikkat (${hud.trafficLightAhead.distanceM}m)`
+                  : `Yeşil Işık · Geç (${hud.trafficLightAhead.distanceM}m)`}
+              </span>
+            </div>
+          )}
+
+          {/* HGS Toll Plaza Ahead Indicator */}
+          {hud.tollPlazaAhead && (
+            <div
+              className={`mt-1.5 px-3 py-1.5 rounded-md border font-display font-semibold text-xs flex items-center gap-2 shadow-lg ${
+                hud.tollPlazaAhead.paidRecently
+                  ? 'bg-emerald-950/95 border-emerald-400/70 text-emerald-200'
+                  : 'bg-amber-950/95 border-amber-400/65 text-amber-100'
+              }`}
+            >
+              <span>
+                {hud.tollPlazaAhead.paidRecently
+                  ? '✓ HGS Geçişi Ödendi'
+                  : `🛃 HGS Gişe · ${formatMoneyTRY(hud.tollPlazaAhead.feeTry)} (${hud.tollPlazaAhead.distanceM}m)`}
+              </span>
+            </div>
+          )}
         </div>
       </div>
     </div>

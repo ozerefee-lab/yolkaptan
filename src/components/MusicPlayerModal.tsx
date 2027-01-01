@@ -9,6 +9,8 @@ import {
   Radio,
   SkipBack,
   SkipForward,
+  Sliders,
+  Speaker,
   Trash2,
   Upload,
   Volume2,
@@ -19,6 +21,8 @@ import {
   type CustomTrack,
   type MusicGenreId,
 } from '../game/music';
+import { DEFAULT_SOUND_SYSTEM_SETTINGS } from '../game/soundSystems';
+import type { SoundSystemLedMode, SoundSystemSettings, SoundSystemSpec } from '../game/types';
 
 export interface SpotifyEmbedItem {
   title: string;
@@ -124,6 +128,10 @@ interface MusicPlayerModalProps {
   customTracks: CustomTrack[];
   activeCustomIdx: number;
   spotifyItem: SpotifyEmbedItem | null;
+  activeSoundSystem?: SoundSystemSpec | null;
+  soundSettings?: SoundSystemSettings;
+  onChangeSoundSettings?: (next: SoundSystemSettings) => void;
+  onOpenSoundShop?: () => void;
   onSelectSpotify: (item: SpotifyEmbedItem | null) => void;
   onTogglePlay: () => void;
   onSelectGenre: (genre: Exclude<MusicGenreId, 'custom'>) => void;
@@ -143,6 +151,10 @@ export function MusicPlayerModal({
   customTracks,
   activeCustomIdx,
   spotifyItem,
+  activeSoundSystem,
+  soundSettings = DEFAULT_SOUND_SYSTEM_SETTINGS,
+  onChangeSoundSettings,
+  onOpenSoundShop,
   onSelectSpotify,
   onTogglePlay,
   onSelectGenre,
@@ -155,7 +167,7 @@ export function MusicPlayerModal({
   onClose,
 }: MusicPlayerModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [tab, setTab] = useState<'spotify' | 'radio'>('spotify');
+  const [tab, setTab] = useState<'spotify' | 'radio' | 'dsp'>('radio');
   const [linkInput, setLinkInput] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
 
@@ -212,11 +224,35 @@ export function MusicPlayerModal({
         </div>
 
         {/* Mode Tabs */}
-        <div className="flex gap-2 px-5 pt-4 pb-2 border-b border-white/8">
+        <div className="flex gap-2 px-5 pt-4 pb-2 border-b border-white/8 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setTab('radio')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border cursor-pointer transition-colors whitespace-nowrap ${
+              tab === 'radio'
+                ? 'bg-amber-500/20 border-amber-400/60 text-amber-100'
+                : 'bg-white/4 hover:bg-white/8 border-white/10 text-slate-300'
+            }`}
+          >
+            <Radio className="w-3.5 h-3.5 text-amber-400" />
+            Radyo &amp; MP3
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('dsp')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border cursor-pointer transition-colors whitespace-nowrap ${
+              tab === 'dsp'
+                ? 'bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-100'
+                : 'bg-white/4 hover:bg-white/8 border-white/10 text-slate-300'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5 text-fuchsia-400" />
+            Ses Sistemi &amp; Bass
+          </button>
           <button
             type="button"
             onClick={() => setTab('spotify')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border cursor-pointer transition-colors ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'spotify'
                 ? 'bg-[#1db954]/18 border-[#1ed760]/60 text-[#d1fae5]'
                 : 'bg-white/4 hover:bg-white/8 border-white/10 text-slate-300'
@@ -225,22 +261,256 @@ export function MusicPlayerModal({
             <Disc3 className="w-3.5 h-3.5 text-[#1ed760]" />
             Spotify
           </button>
-          <button
-            type="button"
-            onClick={() => setTab('radio')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border cursor-pointer transition-colors ${
-              tab === 'radio'
-                ? 'bg-amber-500/20 border-amber-400/60 text-amber-100'
-                : 'bg-white/4 hover:bg-white/8 border-white/10 text-slate-300'
-            }`}
-          >
-            <Radio className="w-3.5 h-3.5 text-amber-400" />
-            Radyo (İnternetsiz)
-          </button>
         </div>
 
         <div className="p-5 overflow-y-auto sim-scroll space-y-5">
-          {tab === 'spotify' ? (
+          {tab === 'dsp' ? (
+            <div className="space-y-4">
+              {/* Installed Sound System Hardware */}
+              <div className="rounded-xl bg-[#141b26] border border-fuchsia-400/35 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-lg bg-fuchsia-500/18 border border-fuchsia-400/40 flex items-center justify-center shrink-0">
+                    <Speaker className="w-5 h-5 text-fuchsia-300" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-fuchsia-300">
+                      {activeSoundSystem ? 'Takılı Ses Sistemi' : 'Standart Kabin Hoparlörü'}
+                    </div>
+                    <div className="text-sm font-bold text-slate-100 truncate">
+                      {activeSoundSystem ? activeSoundSystem.name : 'Fabrika Çıkış Sistem'}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {activeSoundSystem
+                        ? `${activeSoundSystem.rmsWatts.toLocaleString('tr-TR')}W RMS · ${activeSoundSystem.subCount}x${activeSoundSystem.subInch}" Sub · ${activeSoundSystem.ampCount} Amfi`
+                        : 'Garajdan 300 profesyonel ses & bass sisteminden birini seçebilirsin'}
+                    </div>
+                  </div>
+                </div>
+                {onOpenSoundShop && (
+                  <button
+                    type="button"
+                    onClick={onOpenSoundShop}
+                    className="px-3 py-2 rounded-lg bg-fuchsia-500/25 hover:bg-fuchsia-500/35 border border-fuchsia-400/55 text-fuchsia-100 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    300 Ses Sistemi Mağazası
+                  </button>
+                )}
+              </div>
+
+              {/* Quick Presets & DSP Power */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeSoundSettings?.({ ...soundSettings, enabled: !soundSettings.enabled })
+                  }
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                    soundSettings.enabled
+                      ? 'bg-emerald-500/22 border-emerald-400/60 text-emerald-200'
+                      : 'bg-white/5 border-white/15 text-slate-400'
+                  }`}
+                >
+                  DSP Amfi: {soundSettings.enabled ? 'Açık' : 'Kapalı'}
+                </button>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(
+                    [
+                      { label: 'Düz (Flat)', bass: 0, mid: 0, treble: 0, subHz: 70, rev: 0.1 },
+                      { label: 'Sokak Bass', bass: 11, mid: 1, treble: 4, subHz: 62, rev: 0.25 },
+                      { label: 'SPL Yarışma', bass: 15, mid: -1, treble: 6, subHz: 52, rev: 0.35 },
+                      { label: 'Hi-Fi Netlik', bass: 4, mid: 2, treble: 5, subHz: 78, rev: 0.18 },
+                    ] as const
+                  ).map((pre) => (
+                    <button
+                      key={pre.label}
+                      type="button"
+                      onClick={() =>
+                        onChangeSoundSettings?.({
+                          ...soundSettings,
+                          enabled: true,
+                          bassGainDb: pre.bass,
+                          midGainDb: pre.mid,
+                          trebleGainDb: pre.treble,
+                          subFreqHz: pre.subHz,
+                          cabReverb: pre.rev,
+                        })
+                      }
+                      className="px-2.5 py-1 rounded bg-white/6 hover:bg-white/12 border border-white/12 text-[11px] font-semibold text-slate-200 cursor-pointer"
+                    >
+                      {pre.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Multi-Band Bass & EQ Sliders */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-white/4 border border-white/10 rounded-xl p-3.5">
+                <label className="space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-fuchsia-300 font-semibold">Sub-Bass Gücü (dB)</span>
+                    <span className="font-mono-num text-slate-200">
+                      {soundSettings.bassGainDb >= 0 ? '+' : ''}
+                      {soundSettings.bassGainDb} dB
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-6}
+                    max={15}
+                    step={1}
+                    value={soundSettings.bassGainDb}
+                    onChange={(e) =>
+                      onChangeSoundSettings?.({ ...soundSettings, bassGainDb: Number(e.target.value) })
+                    }
+                    className="w-full accent-fuchsia-500 cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-amber-300 font-semibold">Sub Crossover (Hz)</span>
+                    <span className="font-mono-num text-slate-200">{soundSettings.subFreqHz} Hz</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={35}
+                    max={120}
+                    step={1}
+                    value={soundSettings.subFreqHz}
+                    onChange={(e) =>
+                      onChangeSoundSettings?.({ ...soundSettings, subFreqHz: Number(e.target.value) })
+                    }
+                    className="w-full accent-amber-500 cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-sky-300 font-semibold">Orta Sesler (Mid 1kHz)</span>
+                    <span className="font-mono-num text-slate-200">
+                      {soundSettings.midGainDb >= 0 ? '+' : ''}
+                      {soundSettings.midGainDb} dB
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-8}
+                    max={8}
+                    step={1}
+                    value={soundSettings.midGainDb}
+                    onChange={(e) =>
+                      onChangeSoundSettings?.({ ...soundSettings, midGainDb: Number(e.target.value) })
+                    }
+                    className="w-full accent-sky-500 cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-emerald-300 font-semibold">Tiz / Tweeter (5.5kHz)</span>
+                    <span className="font-mono-num text-slate-200">
+                      {soundSettings.trebleGainDb >= 0 ? '+' : ''}
+                      {soundSettings.trebleGainDb} dB
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-8}
+                    max={10}
+                    step={1}
+                    value={soundSettings.trebleGainDb}
+                    onChange={(e) =>
+                      onChangeSoundSettings?.({ ...soundSettings, trebleGainDb: Number(e.target.value) })
+                    }
+                    className="w-full accent-emerald-500 cursor-pointer"
+                  />
+                </label>
+
+                <label className="space-y-1 text-xs sm:col-span-2">
+                  <div className="flex justify-between">
+                    <span className="text-slate-300 font-semibold">Kabin Akustiği / Yankı</span>
+                    <span className="font-mono-num text-slate-200">
+                      %{Math.round(soundSettings.cabReverb * 100)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round(soundSettings.cabReverb * 100)}
+                    onChange={(e) =>
+                      onChangeSoundSettings?.({
+                        ...soundSettings,
+                        cabReverb: Number(e.target.value) / 100,
+                      })
+                    }
+                    className="w-full accent-amber-400 cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              {/* LED Ring & Acoustic Options */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-xs text-slate-400 mr-1">LED Modu:</span>
+                  {(
+                    [
+                      { id: 'bass_pulse', label: 'Bass Ritim' },
+                      { id: 'rainbow', label: 'RGB Gökkuşağı' },
+                      { id: 'solid', label: 'Sabit Renk' },
+                      { id: 'off', label: 'Kapalı' },
+                    ] as Array<{ id: SoundSystemLedMode; label: string }>
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onChangeSoundSettings?.({ ...soundSettings, ledMode: m.id })}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                        soundSettings.ledMode === m.id
+                          ? 'bg-fuchsia-500/25 border-fuchsia-400 text-fuchsia-100'
+                          : 'bg-white/5 border-white/10 text-slate-300'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeSoundSettings?.({ ...soundSettings, loudness: !soundSettings.loudness })
+                    }
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                      soundSettings.loudness
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                        : 'bg-white/5 border-white/10 text-slate-400'
+                    }`}
+                  >
+                    Loudness {soundSettings.loudness ? '✓' : ''}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeSoundSettings?.({
+                        ...soundSettings,
+                        exteriorAudible: !soundSettings.exteriorAudible,
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                      soundSettings.exteriorAudible
+                        ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                        : 'bg-white/5 border-white/10 text-slate-400'
+                    }`}
+                  >
+                    Dışa Yayın {soundSettings.exteriorAudible ? '✓' : ''}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : tab === 'spotify' ? (
             <>
               {/* Spotify Link / URI Input */}
               <form onSubmit={handleLoadLink} className="space-y-2">

@@ -550,10 +550,11 @@ export function WheelSettingsModal({
               </div>
             </div>
 
-            {/* Atmosphere Feature Toggles */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
+            {/* Atmosphere & World Feature Toggles */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 text-xs">
               {(
                 [
+                  { key: 'trafficEnabled', label: 'Trafik Sistemi' },
                   { key: 'cinematicGrade', label: 'Sinematik Renk' },
                   { key: 'volumetricBeams', label: 'Hacimsel Far Hüzmesi' },
                   { key: 'particlesEnabled', label: 'Yağmur & Duman' },
